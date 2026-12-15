@@ -452,3 +452,292 @@ struct MasterProfiles: View {
     }.fixedSize()
   }
 }
+
+struct ProductionStatus {
+  var stage = "Preparing", detail = "", attempt = "", step = ""
+  var start = Date(), fraction = 0.0, base = 0.0, width = 0.0
+  var events = [String]()
+  mutating func consume(_ message: String) {
+    if message.hasPrefix("VF|") {
+      let v = message.components(separatedBy: "|")
+      guard v.count == 5, let n = Double(v[3]), let total = Double(v[4]), total > 0 else { return }
+      stage = v[1]
+      detail = v[2]
+      step = ""
+      switch stage {
+      case "Section":
+        base = 0.04 + 0.79 * n / total
+        width = 0.79 / total
+        attempt = ""
+        fraction = max(fraction, base)
+      case "Candidate":
+        attempt = "Attempt " + v[3] + " of " + v[4]
+        fraction = max(fraction, base + width * (1 - pow(0.5, n - 1)))
+      case "Review": fraction = max(fraction, base + width * (1 - pow(0.5, n)))
+      case "Balance", "Harmony":
+        fraction = 0.84
+        attempt = ""
+      case "Inspect": fraction = 0.89
+      default: fraction = 0.02
+      }
+    } else if let key = [
+      "Checking model integrity", "Preparing private cue", "Loading ACE-Step", "Encoding reference",
+      "ACE step",
+      "Decoding performance", "Separating vocals", "Separated ",
+    ].first(where: { message.contains($0) }), let range = message.range(of: key) {
+      step = String(message[range.lowerBound...].prefix(96))
+      let nums = step.split(whereSeparator: { !$0.isNumber && $0 != "." }).compactMap { Double($0) }
+      if nums.count >= 2, nums[1] > 0 {
+        let local =
+          (key == "Separated " ? 0.72 : 0) + min(1, nums[0] / nums[1])
+          * (key == "ACE step" ? 0.7 : 0.25)
+        let number = Double(attempt.split(separator: " ").dropFirst().first ?? "1") ?? 1
+        fraction = max(fraction, base + width * (1 - pow(0.5, number - 1) * (1 - local / 2)))
+      }
+    } else {
+      return
+    }
+    events = Array(
+      (events + [[stage, detail, attempt, step].filter { !$0.isEmpty }.joined(separator: " · ")])
+        .suffix(80))
+  }
+}
+
+extension Studio {
+  func automatic() {
+    guard !busy, !recording, url != nil, song.duration > 0 else { return }
+    stop()
+    production = ProductionStatus()
+    producing = true
+    stopped = false
+    previewFile = nil
+    productionLog = []
+    page = 3
+    process("autoProduce")
+  }
+  func focusVocal() {
+    let parts = song.reading.sections
+    guard
+      let j = parts.firstIndex(where: {
+        !$0.instrumental && ($0.singer == role || $0.singer == "Both")
+      }) ?? parts.firstIndex(where: { !$0.instrumental })
+    else { return }
+    section = j
+    scope = "Section"
+    if parts[j].singer != "Both" { role = parts[j].singer }
+    channel = role == "B" ? 3 : 1
+    seek(start)
+  }
+  func applyProduction(_ result: Proposal) {
+    guard let stems = result.stems,
+      stems.allSatisfy({
+        (1...3).contains($0.index)
+          && FileManager.default.fileExists(atPath: dir.appendingPathComponent($0.file).path)
+      })
+    else {
+      producing = false
+      error = "The engine returned incomplete stems."
+      return
+    }
+    if !stems.contains(where: { $0.selected && ($0.index == 1 || $0.index == 3) })
+      && song.tracks[1].file.isEmpty && song.tracks[3].file.isEmpty
+    {
+      producing = false
+      productionLog = result.productionLog ?? []
+      song.warnings = result.warnings ?? []
+      error =
+        "No usable lead was produced. The production report lists the sections that need another take."
+      return
+    }
+    checkpoint()
+    productionLog = result.productionLog ?? []
+    song.warnings = result.warnings ?? []
+    for stem in stems {
+      let i = stem.index
+      var take = Take(
+        file: stem.file, name: stem.name, peaks: stem.peaks, flags: song.warnings, seed: stem.seed,
+        detail: productionMode + " · " + song.genre)
+      if stem.selected {
+        take.productionGuide =
+          result.guides?[String(i)]
+          ?? (song.tracks[i].takes.indices.contains(song.tracks[i].active)
+            ? song.tracks[i].takes[song.tracks[i].active].productionGuide : nil)
+      }
+      if stem.selected { song.tracks[i].active = song.tracks[i].takes.count }
+      song.tracks[i].takes.append(take)
+    }
+    applyMix((result.actions ?? []).filter { !(song.protectTracks ?? []).contains($0.track) })
+    song.productionHistory = productionLog
+    song.lastPreview = nil
+    if song.warnings.isEmpty { song.stale = false }
+    song.seed = (song.seed + (result.renders ?? 0)) % 1_000_000_000
+    regenerate = false
+    role = "A"
+    focusVocal()
+    loadGraph()
+    save()
+    production.stage = "Mixing"
+    production.fraction = 0.93
+    production.step = ""
+    production.detail = "Creating the MP3 preview"
+    render(dir.appendingPathComponent("Automatic-" + UUID().uuidString + ".mp3"))
+  }
+  var pitchGuide: [Note] {
+    let t = song.tracks[min(3, max(1, channel))]
+    if channel == 1 && !song.notes.isEmpty { return song.notes }
+    return t.takes.indices.contains(t.active) ? t.takes[t.active].productionGuide ?? [] : []
+  }
+  var chartID: String {
+    let file = song.tracks[max(1, min(3, channel))].file
+    return [
+      dir.path, file, role, String(channel), song.lyrics, song.reading.key,
+      String(song.reading.bpm), String(describing: song.reading.sections.map(\.start)),
+    ].joined(separator: "|")
+  }
+  func measureVocal() async {
+    let identity = chartID
+    let folder = dir
+    let file = song.tracks[max(1, min(3, channel))].file
+    curve = []
+    measured = []
+    labels = []
+    risks = []
+    guard !file.isEmpty,
+      FileManager.default.fileExists(atPath: folder.appendingPathComponent(file).path)
+    else {
+      chartMessage = "Generate or import a vocal to see its pitch."
+      return
+    }
+    chartMessage = "Measuring pitch…"
+    let python = path("python")
+    let worker = Bundle.main.resourceURL!.appendingPathComponent("Engine/worker.py")
+    do {
+      let data = try JSONSerialization.data(
+        withJSONObject: [
+          "op": "visualPitch", "file": file, "role": channel == 3 ? "B" : role,
+          "sections": dict(song.reading.sections), "duration": song.duration,
+          "bpm": song.reading.bpm, "key": song.reading.key,
+        ] as [String: Any])
+      let p = Process()
+      let result = try await withTaskCancellationHandler(
+        operation: {
+          try await Task.detached {
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(
+              UUID().uuidString)
+            try FileManager.default.createDirectory(
+              at: tmp, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            defer { try? FileManager.default.removeItem(at: tmp) }
+            let input = tmp.appendingPathComponent("in")
+            let output = tmp.appendingPathComponent("out")
+            try data.write(to: input)
+            p.executableURL = URL(fileURLWithPath: python)
+            p.currentDirectoryURL = folder
+            p.arguments = ["-I", worker.path, input.path, output.path]
+            p.standardOutput = FileHandle.nullDevice
+            try p.run()
+            p.waitUntilExit()
+            return try JSONDecoder().decode(Proposal.self, from: Data(contentsOf: output))
+          }.value
+        }, onCancel: { if p.isRunning { p.terminate() } })
+      guard identity == chartID, !Task.isCancelled else { return }
+      curve = result.curve ?? []
+      measured = result.notes ?? []
+      labels = result.words ?? []
+      risks = result.risks ?? []
+      chartMessage = measured.isEmpty ? "No sustained pitch detected in this take." : ""
+    } catch {
+      if identity == chartID && !Task.isCancelled {
+        chartMessage = "Pitch analysis failed. Check the local Python setup."
+      }
+    }
+  }
+}
+
+struct ProductionDashboard: View {
+  @EnvironmentObject var s: Studio
+  var body: some View {
+    let p = s.production
+    VStack(alignment: .leading, spacing: 5) {
+      HStack {
+        Text(s.producing ? "Automatic Vocal Production" : "Working").bold()
+        Text(p.stage).foregroundStyle(ink)
+        Text(p.detail).lineLimit(1)
+        Text(p.attempt)
+        Spacer()
+        TimelineView(.periodic(from: .now, by: 1)) { t in
+          let elapsed = max(0, t.date.timeIntervalSince(p.start))
+          let eta =
+            p.fraction > 0.08 && p.fraction < 1
+            ? " · ~" + String(Int(elapsed * (1 - p.fraction) / p.fraction)) + "s left" : ""
+          Text(String(Int(elapsed)) + "s elapsed" + eta).monospacedDigit()
+        }
+        Button("Cancel") { s.cancel() }.keyboardShortcut(.cancelAction)
+      }
+      HStack {
+        if s.producing {
+          ProgressView(value: min(1, p.fraction))
+          Text("\(Int(p.fraction*100))%").monospacedDigit()
+        } else {
+          ProgressView().progressViewStyle(.linear)
+        }
+        if !p.step.isEmpty { Text(p.step).font(.caption) }
+      }
+      if !p.events.isEmpty {
+        DisclosureGroup("Activity") {
+          ScrollView {
+            Text(p.events.suffix(12).joined(separator: "\n")).font(.caption.monospaced())
+          }.frame(height: 86)
+        }
+      }
+    }.padding(10).background(ink.opacity(0.08))
+  }
+}
+struct AutomaticControls: View {
+  @EnvironmentObject var s: Studio
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Text("Automatic Vocal Production").font(.title2.bold())
+        Spacer()
+        Picker("Mode", selection: $s.productionMode) {
+          ForEach(["Quick", "Automatic", "Studio"], id: \.self) { Text($0) }
+        }.pickerStyle(.segmented).frame(width: 295)
+        Button("Generate Complete Song") { s.automatic() }.buttonStyle(.borderedProminent).tint(ink)
+          .controlSize(.large).disabled(s.busy || s.recording)
+      }
+      HStack {
+        Text(
+          s.song.profiles.enumerated().compactMap { j, v in
+            s.song.reading.sections.contains {
+              !$0.instrumental && ($0.singer == "Both" || $0.singer == (j == 0 ? "A" : "B"))
+            } ? v.name : nil
+          }.joined(separator: " + ")
+        ).bold()
+        if s.productionMode != "Quick" {
+          Stepper("Up to \(s.retries) retries per section", value: $s.retries, in: 0...3)
+        }
+        Toggle("Initial mix", isOn: $s.autoMix)
+        Toggle("Arrange harmonies", isOn: $s.autoBacking)
+        Toggle("Regenerate unlocked vocals", isOn: $s.regenerate).disabled(s.song.stale == true)
+      }
+      Text(
+        s.song.stale == true
+          ? "The arrangement changed. Unlocked vocals will be regenerated."
+          : s.productionMode == "Quick"
+            ? "One pass per section with no retries."
+            : s.productionMode == "Studio"
+              ? "Compare multiple takes and keep alternatives."
+              : "Keep existing performances, repair weak phrases and create a mixed MP3."
+      ).foregroundStyle(.secondary)
+      if let file = s.previewFile {
+        HStack {
+          Label(
+            s.song.warnings.isEmpty ? "Preview ready" : "Preview ready with unresolved passages",
+            systemImage: "waveform")
+          if s.production.fraction == 1 { Text("100%").monospacedDigit() }
+          Button("Reveal MP3") { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+        }
+      }
+    }.padding(14).background(ink.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+  }
+}

@@ -4,47 +4,47 @@
 
 [Build on Apple Silicon](docs/Setup.md) · [Five steps](#from-instrumental-to-mix) · [Inside the engine](#what-runs-where) · [Development status](#where-it-still-needs-work)
 
-## It started with one line
+## Why I built VocalFoundry
 
-I had an instrumental in GarageBand. I liked the piano opening, the way the drums came in, and the space the guitars left for a voice. I wanted to hear what the song could become with a singer.
+I’m a musician. I write and record my own instrumentals in GarageBand, and I often hear where a voice should come in before I have the words for it. I can play the part, but I don’t have the singing voice I hear for these songs. That left me with arrangements I liked and no way to hear them as finished songs.
 
-The first voice sounded artificial. A later take gave me a chorus I wanted to keep, but the opening line wandered out of tune. Fixing two words made the next phrase come in late. I kept coming back to the same question. **Why should I risk losing a good chorus just to fix the first line?**
+When I tried adding a generated vocal, the first take sounded artificial. A later one nailed the chorus, then sang the opening line out of tune. Fixing two words made the next phrase come in late. I wanted to keep the chorus and fix the line without starting over.
 
-That question shaped VocalFoundry. I wanted to bring in my own recording, talk through the lyrics, audition a singer and keep the parts that worked. And when I went back to GarageBand, I wanted the vocal on its own track.
+That’s why I built VocalFoundry. I can bring in a recording, describe what the song should say, cast a singer and hear the result against the music I played. When a take gets something right, I can keep it. When I want to finish in GarageBand, I can take the vocal stem back with me.
 
 ## From instrumental to mix
 
-These are captures of the native SwiftUI views with a fictional session called *Last Ferry*. Its lyrics, waveforms and arrangement are illustrative test data. Click any image to inspect the controls at full resolution.
+All five screenshots come from the same saved song in the running macOS app. The original waveform stays visible from arrangement through mixdown.
 
-### 01 · Listen and map the song
+### 01 · Analyse
 
-Import an instrumental. Local analysis proposes a tempo, key, chords and section boundaries. Play through the transitions, split a section at the cursor and mark the solo as instrumental. The map tells the writing and generation tools where to leave space.
+Import your instrumental. VocalFoundry proposes the tempo, key, chords and section boundaries. Listen to the transitions and adjust the map so the singer knows where to come in and where to leave room for the instruments.
 
-![Analyse view showing a section timeline and editable arrangement with an instrumental solo](docs/screenshots/step-1.png)
+![Analyse showing the original waveform, detected chords and editable section boundaries](docs/screenshots/step-1.png)
 
-### 02 · Give the lyrics a point of view
+### 02 · Lyrics
 
-For *Last Ferry*, the brief follows a ferry operator on the last crossing before a bridge opens. Write directly in the section cards or ask Codex for a draft. Read the syllable estimates beside each line, compare versions and keep a chorus while rewriting a verse.
+Give the song a subject, point of view or a single line you want to build around. Ask Codex to write to the arrangement, then edit the lyrics section by section. Keep a chorus you like while rewriting the verse.
 
-![Lyrics view with the ferry operator brief, writing controls and separate verse and chorus editors](docs/screenshots/step-2.png)
+![Lyrics showing the instrumental waveform, a song brief and editable lyrics for each chorus](docs/screenshots/step-2.png)
 
-### 03 · Cast the voices
+### 03 · Vocals
 
-Pick a profile for each singer. Shape the direction with register, emotion, power, breath and rasp. Assign A, B or both to individual sections, then choose where harmonies enter. For a duet, render the two singers separately.
+Choose a singer and shape the delivery with controls for emotion, power, breath and rasp. Assign Singer A, Singer B or both to individual sections. Choose where backing vocals enter.
 
-![Vocal direction with two singer profiles, performance sliders and section assignments](docs/screenshots/step-3.png)
+![Vocals showing two singer profiles, performance controls and section assignments](docs/screenshots/step-3.png)
 
-### 04 · Find the take worth keeping
+### 04 · Generate
 
-Start with a short passage. Try a recorded guide, change the seed or audition alternatives. If the verse works except for the first line, protect the chorus and replace just that phrase. Check the join with the instrumental playing. Save the isolated vocal when you want to continue in another DAW.
+Click **Generate Complete Song**. Automatic mode follows the section assignments, runs ACE-Step locally and saves the vocals as separate takes. It can retry weak passages, reuse matching lyrics from another section and preserve protected audio. The progress panel reports sampling, separation and mixing. Select a take to see its measured pitch against its guide and the planned word positions.
 
-![Generate view showing aligned vocal lanes, reference controls, takes and pitch tools](docs/screenshots/step-4.png)
+![Generate showing the recorded instrumental and vocal waveforms, automatic production controls and the pitch chart](docs/screenshots/step-4.png)
 
-### 05 · Mix against the original
+### 05 · Studio
 
-Bring up the lead against the original recording. Solo the backing part, balance it under the chorus and compare the dry and processed sound. Save a snapshot, measure the mix and export an MP3 or a lossless master.
+Balance the lead and backing vocals against your instrumental. Adjust EQ, reverb and dynamics, measure the mix and export an MP3 or lossless master. Export the vocal stem on its own if you want to finish the song in GarageBand or another DAW.
 
-![Studio console with instrumental, lead, backing and master channels below the timeline](docs/screenshots/step-5.png)
+![Studio showing the original and vocal waveforms above the instrumental, lead, backing and master channels](docs/screenshots/step-5.png)
 
 ## What runs where
 
@@ -52,7 +52,7 @@ Bring up the lead against the original recording. Solo the backing part, balance
 
 The Mac measures the audio first. When you approve a request, [the client](Engine/assistant.py) starts `codex app-server` as a local child process and exchanges JSON-RPC messages over standard input and output. It uses a temporary working directory, an ephemeral read-only thread and disables shell and web search. You do not need to expose a listening port.
 
-**Local server describes the connection on your Mac.** The signed-in Codex service processes the model request and account usage can apply. The text may include unpublished lyrics, your brief, recent conversation, section timings, chords, tempo observations and mixer settings. The app sends no song audio to Codex. Leave Offline Studio enabled to work without those requests.
+**Local server describes the connection on your Mac.** The signed-in Codex service processes the model request and account usage can apply. The text may include unpublished lyrics, your brief, recent conversation, section timings, chords, tempo observations and mixer settings. The app sends no song audio to Codex. Enable Offline Studio to work without those requests.
 
 For example, ask “Keep the chorus and make the first verse easier to sing.” Codex can propose revised lines or a structured edit. Review the proposal before applying it. The Mac handles audio changes.
 
@@ -61,7 +61,7 @@ For example, ask “Keep the chorus and make the first verse easier to sing.” 
 1. [The worker](Engine/worker.py) builds a reference from the selected music and optional melody or vocal guide. A guide that already contains the band uses a separate path to avoid doubling the accompaniment.
 2. [The synthesis process](Engine/neural.py) imports the local ComfyUI runtime directly. It encodes the lyrics, vocal direction, timing, language and key, then conditions part of the sampling process on the audio reference. A seed controls variation. Reference strength controls how long that reference influences sampling.
 3. ACE-Step generates a musical performance that can include accompaniment. HDemucs estimates the vocal component in overlapping chunks. The app aligns that stem with the original instrumental and keeps it as an editable take.
-4. Listen for bleed, missing words, tuning and changes in singer identity. Automated checks can point to suspicious passages. A clean score cannot tell you whether the singer meant the line.
+4. Listen for bleed, missing words, tuning and changes in singer identity. Automated checks can point to suspicious passages. Listen back to confirm that the take kept the intended words and phrasing.
 
 ## Build and run
 
@@ -71,16 +71,14 @@ This is a **source-only** repository. Bring your own music, local runtimes and w
 git clone https://github.com/swihpi/VocalFoundry.git
 cd VocalFoundry
 bash script/build_and_run.sh --build
-open Build-0.9.4/VocalFoundry.app
+open Build-0.9.6/VocalFoundry.app
 ```
 
-## New in 0.9.4
+## New in 0.9.6
 
-[Read the workflow test and its limitations](docs/Changes-0.9.4.md). Match recurring sections, pin a singer reference, direct the timing of individual sounds and audition a corrected entrance. The app now reports export peaks even when normalization is off. Command–1 through Command–5 moves between stages.
+**Automatic Vocal Production** is the default. One run can render both assigned singers, repair selected passages, arrange backing harmonies, set an initial mix and save an MP3 preview. Quick mode makes one attempt per eligible section and singer. Studio mode retains alternative takes for auditioning. Pitch analysis runs when you select a vocal stem, without changing its guide.
 
-## Earlier in 0.9.3
-
-[Section maps and phrase repair](docs/Setup.md#editing-a-changing-arrangement-in-093) grew out of the problem with that opening line. A short repair uses the entire section for context and keeps the original active. Audition it dry before accepting it. In a local test, a 3.8-second repair preserved every sample outside the selection. It also blurred a few words that automatic checks missed. That listening test is why repairs require a decision from the musician.
+See the [0.9.4 workflow test](docs/Changes-0.9.4.md) for the earlier work on section maps, singer references and phrase repairs.
 
 ## Where it still needs work
 

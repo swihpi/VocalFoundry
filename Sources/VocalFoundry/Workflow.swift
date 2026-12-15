@@ -416,125 +416,140 @@ struct Generation: View {
   @EnvironmentObject var s: Studio
   var body: some View {
     Group {
-      HStack {
-        Text("Performance").font(.title2.bold())
-        Spacer()
-        Options("Singer", $s.role, ["A", "B"]).frame(width: 130)
-        Options("Range", $s.scope, ["Full song", "Section", "Selection"]).frame(width: 200)
-        if s.scope == "Selection" {
-          Stepper(
-            "\(s.preview,specifier:"%.1f") s from cursor", value: $s.preview, in: 0.1...300,
-            step: 0.1)
-        }
-      }
-      HStack {
-        Picker("Quality", selection: $s.song.steps) {
-          Text("Draft · 4 steps").tag(4)
-          Text("Turbo · 8 steps").tag(8)
-          Text("Extended · 12 steps").tag(12)
-        }.frame(width: 200)
-        Text("Reference")
-        Slider(value: $s.song.strength, in: 0.1...0.98)
-        TextField(
-          "Seed",
-          value: Binding(get: { s.song.seed }, set: { s.song.seed = min(999_999_999, max(0, $0)) }),
-          format: .number
-        ).frame(width: 90)
-        Button("New seed") { s.song.seed = Int.random(in: 1...9_999_999) }
-      }
-      if s.scope == "Selection" {
-        DisclosureGroup("Repair a phrase using the current singer") {
-          Text(
-            "Place the cursor at the first consonant and set the duration above. The whole section supplies context. Only the selection is replaced in a new take. Enter the full section with optional phonetic spelling. Saved lyrics stay unchanged."
-          ).font(.caption)
-          TextField(
-            "Optional full section for this render", text: $s.pronunciation, axis: .vertical
-          ).lineLimit(2...6)
-          HStack {
-            Button("Load section words") {
-              s.pronunciation =
-                s.song.reading.sections.last(where: { $0.start <= s.cursor })?.lyrics ?? ""
-            }
-            Button("Render phrase") { s.process("generate", ["punch": true]) }.disabled(
-              s.busy || s.song.tracks[s.role == "A" ? 1 : 3].file.isEmpty)
-          }
-        }.onChange(of: s.song.map(at: s.cursor).start) { _, _ in s.pronunciation = "" }
-          .onDisappear { s.pronunciation = "" }
-      }
-      if !s.song.guide.isEmpty {
-        Toggle(
-          "Guide already contains the instrumental",
-          isOn: Binding(get: { s.song.mixedGuide == true }, set: { s.song.mixedGuide = $0 }))
-      }
-      HStack {
-        Button(s.recording ? "Finish recording" : "Record melody guide") { s.toggleRecording() }
-          .disabled(s.busy)
-        if !s.song.guide.isEmpty { Toggle("Include one beat of guide pickup", isOn: $s.pickup) }
-        Toggle("Temporary word-timed guide", isOn: $s.wordGuide).disabled(!s.song.guide.isEmpty)
-          .help(
-            "Uses local system speech only to cue the singing model. Disable to use instrumental guide tones."
-          )
-      }
-      HStack {
-        Button(s.song.guide.isEmpty ? "Import vocal guide" : "Replace guide") { s.choose(4) }
-        if !s.song.guide.isEmpty { Button("Detach guide") { s.song.guide = "" } }
-        Menu("Compose guide") {
-          ForEach(0..<3) { idx in
-            Button("Variation " + String(idx + 1)) { s.process("melody", ["seed": idx]) }
-          }
-          Button("Hear guide as a take") {
-            s.channel = 1
-            s.process("audition")
-          }
-        }.frame(width: 142)
-        Button("MIDI in") {
-          let p = NSOpenPanel()
-          if p.runModal() == .OK, let u = p.url { s.process("midi", ["source": u.path]) }
-        }
-        Button("MIDI out") { s.process("saveMidi") }
-        Spacer()
-        Menu("Generate take") {
-          Button("One performance") { s.process("generate") }
-          if s.scope == "Full song" {
-            Button("One pass per vocal section") { s.process("generate", ["bySection": true]) }
-          }
-          Button("Studio · assess three and select a candidate") {
-            s.process("generate", ["rank": true], remaining: 3)
-          }
-          Button("Three alternatives") { s.process("generate", remaining: 3) }
-        }.frame(width: 144)
-      }.disabled(s.busy)
-      Text(
-        "ACE-Step Turbo • \(stamp(s.limits.0)) – \(stamp(s.limits.1))   ·   \(s.song.notes.count) guide notes. An attached guide recording overrides the notes. MIDI and preview MP3 are saved in the project."
-      ).foregroundStyle(.secondary)
-      HStack {
-        Options("Chorus harmony", $s.song.harmony, harmonyOptions).frame(width: 260)
-        Button("Arrange backing from A") { s.process("harmony") }.disabled(s.busy)
-        Spacer()
-        Button("Reveal files") { NSWorkspace.shared.open(s.dir) }
-      }
-      Text(
-        "Checks flag gaps and pitch risks. Listen for missing or changed words even when no warnings appear."
-      ).font(.callout).foregroundStyle(.secondary)
-      ForEach(Array(s.song.warnings.enumerated()), id: \.offset) { _, warning in
-        if let token = warning.split(separator: " ").first, token.hasSuffix("s"),
-          let time = Double(token.dropLast())
+      AutomaticControls().onAppear {
+        if s.song.reading.sections.indices.contains(s.section),
+          s.song.reading.sections[s.section].instrumental
         {
-          Button(warning) {
-            s.section = s.song.reading.sections.lastIndex(where: { $0.start <= time }) ?? 0
-            s.scope = "Selection"
-            s.seek(max(s.start, time - 0.1))
-            s.preview = min(2.5, s.end - s.cursor)
-          }.buttonStyle(.plain).foregroundStyle(.orange).help("Select this passage for review")
-        } else {
-          Text(warning).foregroundStyle(.orange)
+          s.focusVocal()
         }
       }
+      DisclosureGroup("Manual performance controls") {
+        HStack {
+          Text("Performance").font(.title2.bold())
+          Spacer()
+          Options("Singer", $s.role, ["A", "B"]).frame(width: 130)
+          Options("Range", $s.scope, ["Full song", "Section", "Selection"]).frame(width: 200)
+          if s.scope == "Selection" {
+            Stepper(
+              "\(s.preview,specifier:"%.1f") s from cursor", value: $s.preview, in: 0.1...300,
+              step: 0.1)
+          }
+        }
+        HStack {
+          Picker("Quality", selection: $s.song.steps) {
+            Text("Draft · 4 steps").tag(4)
+            Text("Turbo · 8 steps").tag(8)
+            Text("Extended · 12 steps").tag(12)
+          }.frame(width: 200)
+          Text("Reference")
+          Slider(value: $s.song.strength, in: 0.1...0.98)
+          TextField(
+            "Seed",
+            value: Binding(
+              get: { s.song.seed }, set: { s.song.seed = min(999_999_999, max(0, $0)) }),
+            format: .number
+          ).frame(width: 90)
+          Button("New seed") { s.song.seed = Int.random(in: 1...9_999_999) }
+        }
+        if s.scope == "Selection" {
+          DisclosureGroup("Repair a phrase using the current singer") {
+            Text(
+              "Place the cursor at the first consonant and set the duration above. The whole section supplies context. Only the selection is replaced in a new take. Enter the full section with optional phonetic spelling. Saved lyrics stay unchanged."
+            ).font(.caption)
+            TextField(
+              "Optional full section for this render", text: $s.pronunciation, axis: .vertical
+            ).lineLimit(2...6)
+            HStack {
+              Button("Load section words") {
+                s.pronunciation =
+                  s.song.reading.sections.last(where: { $0.start <= s.cursor })?.lyrics ?? ""
+              }
+              Button("Render phrase") { s.process("generate", ["punch": true]) }.disabled(
+                s.busy || s.song.tracks[s.role == "A" ? 1 : 3].file.isEmpty)
+            }
+          }.onChange(of: s.song.map(at: s.cursor).start) { _, _ in s.pronunciation = "" }
+            .onDisappear { s.pronunciation = "" }
+        }
+        if !s.song.guide.isEmpty {
+          Toggle(
+            "Guide already contains the instrumental",
+            isOn: Binding(get: { s.song.mixedGuide == true }, set: { s.song.mixedGuide = $0 }))
+        }
+        HStack {
+          Button(s.recording ? "Finish recording" : "Record melody guide") { s.toggleRecording() }
+            .disabled(s.busy)
+          if !s.song.guide.isEmpty { Toggle("Include one beat of guide pickup", isOn: $s.pickup) }
+          Toggle("Temporary word-timed guide", isOn: $s.wordGuide).disabled(!s.song.guide.isEmpty)
+            .help(
+              "Uses local system speech only to cue the singing model. Disable to use instrumental guide tones."
+            )
+        }
+        HStack {
+          Button(s.song.guide.isEmpty ? "Import vocal guide" : "Replace guide") { s.choose(4) }
+          if !s.song.guide.isEmpty { Button("Detach guide") { s.song.guide = "" } }
+          Menu("Compose guide") {
+            ForEach(0..<3) { idx in
+              Button("Variation " + String(idx + 1)) { s.process("melody", ["seed": idx]) }
+            }
+            Button("Hear guide as a take") {
+              s.channel = 1
+              s.process("audition")
+            }
+          }.frame(width: 142)
+          Button("MIDI in") {
+            let p = NSOpenPanel()
+            if p.runModal() == .OK, let u = p.url { s.process("midi", ["source": u.path]) }
+          }
+          Button("MIDI out") { s.process("saveMidi") }
+          Spacer()
+          Menu("Generate take") {
+            Button("One performance") { s.process("generate") }
+            if s.scope == "Full song" {
+              Button("One pass per vocal section") { s.process("generate", ["bySection": true]) }
+            }
+            Button("Studio · assess three and select a candidate") {
+              s.process("generate", ["rank": true], remaining: 3)
+            }
+            Button("Three alternatives") { s.process("generate", remaining: 3) }
+          }.frame(width: 144)
+        }.disabled(s.busy)
+        Text(
+          "ACE-Step Turbo • \(stamp(s.limits.0)) – \(stamp(s.limits.1))   ·   \(s.song.notes.count) guide notes. An attached guide recording overrides the notes. MIDI and preview MP3 are saved in the project."
+        ).foregroundStyle(.secondary)
+        HStack {
+          Options("Chorus harmony", $s.song.harmony, harmonyOptions).frame(width: 260)
+          Button("Arrange backing from A") { s.process("harmony") }.disabled(s.busy)
+          Spacer()
+          Button("Reveal files") { NSWorkspace.shared.open(s.dir) }
+        }
+      }
+      DisclosureGroup(
+        s.song.warnings.isEmpty ? "Production report" : "Production report · review suggested"
+      ) {
+        Text("Timing and pitch estimates cannot verify sung words.").font(.caption)
+        ForEach(Array(s.productionLog.enumerated()), id: \.offset) { _, line in
+          Text(line).font(.caption)
+        }
+        ForEach(Array(s.song.warnings.enumerated()), id: \.offset) { _, warning in
+          if let token = warning.split(separator: " ").first, token.hasSuffix("s"),
+            let time = Double(token.dropLast())
+          {
+            Button(warning) {
+              s.section = s.song.reading.sections.lastIndex(where: { $0.start <= time }) ?? 0
+              s.scope = "Selection"
+              s.seek(max(s.start, time - 0.1))
+              s.preview = min(2.5, s.end - s.cursor)
+            }.buttonStyle(.plain).foregroundStyle(.orange).help("Select this passage for review")
+          } else {
+            Text(warning).foregroundStyle(.orange)
+          }
+        }
+      }
+      PitchPanel()
       PerformanceProtection()
       BackingEditor()
       Takes()
       RegionTools()
-      PitchPanel()
       Next(text: "Open mixing studio")
     }
   }
@@ -642,52 +657,109 @@ struct Takes: View {
 }
 struct PitchPanel: View {
   @EnvironmentObject var s: Studio
+  var low: Double { s.limits.0 }
+  var high: Double { s.limits.1 }
   var body: some View {
     VStack(alignment: .leading) {
       HStack {
         Text("Pitch & timing").font(.headline)
+        Options("View", $s.scope, ["Section", "Full song", "Selection"]).frame(width: 190)
         Spacer()
         Button("Compare words locally") { s.reviewWords() }.disabled(s.busy).help(
           "Use on-device speech recognition for the selected section and singer. Recognition of singing can be inaccurate."
         )
         Button("Check take") { s.process("review") }
-        Button("Align entry") {
+        Button("Auto timing") {
           s.scope = "Section"
           s.process("alignEntry")
         }.help(
           "Create an alternate take by moving the first sustained vocal near the start of this section. Keeps a short breath and protects other sections."
         ).disabled(!(1...3).contains(s.channel))
-        Button("Detect notes") { s.process("pitch") }
+        Button("Use pitch as guide") { s.process("pitch") }.disabled(s.channel != 1)
         Slider(value: $s.tune, in: 0...1).frame(width: 100)
-        Button("Tune range") { s.process("Tune") }
+        Button("Auto tune") { s.process("Tune") }
       }
+      HStack {
+        Picker("Stem", selection: $s.channel) {
+          ForEach([1, 3, 2], id: \.self) { i in Text(s.song.tracks[i].name).tag(i) }
+        }.frame(width: 165).onChange(of: s.channel) { _, c in
+          if c == 1 || c == 3 {
+            s.role = c == 1 ? "A" : "B"
+            s.focusVocal()
+          }
+        }
+        Text("Measured").foregroundStyle(.mint)
+        Text("Guide").foregroundStyle(ink)
+        Text("Pitch risk").foregroundStyle(.red)
+        Text("Locked").foregroundStyle(.yellow)
+        Text(s.chartMessage).foregroundStyle(.secondary)
+        Spacer()
+        Button("Repair song") { s.automatic() }
+        Button("Match takes for comparison") { s.match(max(1, s.channel)) }.disabled(
+          s.song.tracks[max(1, s.channel)].takes.count < 2)
+        Button("Undo last edit") { s.undo() }
+      }.font(.caption)
       GeometryReader { g in
         Canvas { ctx, size in
-          let spacing = size.width * 60 / s.song.map(at: s.start).bpm / max(0.1, s.end - s.start)
+          let spacing = size.width * 60 / s.song.map(at: low).bpm / max(0.1, high - low)
           var grid = Path()
           for x in stride(from: 0.0, to: Double(size.width), by: max(4, spacing)) {
             grid.move(to: CGPoint(x: x, y: 0))
             grid.addLine(to: CGPoint(x: x, y: size.height))
           }
           ctx.stroke(grid, with: .color(.secondary.opacity(0.3)), lineWidth: 0.7)
+          let unit = size.width / max(0.1, high - low)
+          for key in 32...85 {
+            let y = Double(85 - key) * 3
+            let dark = [1, 3, 6, 8, 10].contains(key % 12)
+            ctx.fill(
+              Path(CGRect(x: 0, y: y, width: dark ? 10 : 17, height: 2.7)),
+              with: .color(.white.opacity(dark ? 0.18 : 0.65)))
+            if key % 12 == 0 {
+              ctx.fill(
+                Path(CGRect(x: 17, y: y, width: size.width, height: 0.6)),
+                with: .color(.secondary.opacity(0.25)))
+              ctx.draw(
+                Text("C" + String(key / 12 - 1)).font(.system(size: 8)), at: CGPoint(x: 26, y: y))
+            }
+          }
+          for n in s.measured where n.end > low && n.start < high {
+            let rect = CGRect(
+              x: (n.start - low) * unit, y: (85 - n.pitch) * 3 - 2,
+              width: max(1, (n.end - n.start) * unit), height: 5)
+            let risk = s.risks.contains(n)
+            ctx.fill(Path(rect), with: .color(risk ? .red : .mint.opacity(0.32)))
+          }
+          var edge = -1.0
+          for w in s.labels where w.time >= low && w.time < high {
+            let x = (w.time - low) * unit
+            if x < edge { continue }
+            ctx.draw(Text(w.text).font(.caption2), at: CGPoint(x: x, y: 171), anchor: .leading)
+            edge = x + Double(w.text.count * 6 + 5)
+          }
+          if s.cursor >= low && s.cursor <= high {
+            ctx.fill(
+              Path(CGRect(x: (s.cursor - low) * unit, y: 0, width: 1.5, height: size.height)),
+              with: .color(.white))
+          }
           var pitchLine = Path()
           var connected = false
-          for point in s.curve where point.time >= s.start && point.time < s.end {
+          for point in s.curve where point.time >= low && point.time < high {
             if point.pitch <= 0 {
               connected = false
               continue
             }
             let point = CGPoint(
-              x: (point.time - s.start) * size.width / max(0.1, s.end - s.start),
+              x: (point.time - low) * size.width / max(0.1, high - low),
               y: (85 - point.pitch) * 3)
             if connected { pitchLine.addLine(to: point) } else { pitchLine.move(to: point) }
             connected = true
           }
           ctx.stroke(pitchLine, with: .color(.mint), lineWidth: 1.5)
-          for n in s.song.notes where n.end > s.start && n.start < s.end {
-            let u = size.width / max(0.1, s.end - s.start)
+          for n in s.pitchGuide where n.end > low && n.start < high {
+            let u = size.width / max(0.1, high - low)
             let r = CGRect(
-              x: (n.start - s.start) * u, y: (85 - n.pitch) * 3,
+              x: (n.start - low) * u, y: (85 - n.pitch) * 3,
               width: max(2, (n.end - n.start) * u), height: 4)
             ctx.fill(
               Path(roundedRect: r, cornerRadius: 2),
@@ -702,7 +774,8 @@ struct PitchPanel: View {
           }
         }.contentShape(Rectangle()).gesture(
           DragGesture(minimumDistance: 0).onEnded { v in
-            let t: Double = s.start + (s.end - s.start) * Double(v.startLocation.x / g.size.width)
+            guard s.channel == 1 else { return }
+            let t: Double = low + (high - low) * Double(v.startLocation.x / g.size.width)
             if let i = s.song.notes.firstIndex(where: { $0.start <= t && t <= $0.end }) {
               guard !s.song.protected(s.song.notes[i]) else { return }
               s.checkpoint()
@@ -712,11 +785,11 @@ struct PitchPanel: View {
               s.cursor = s.song.notes[i].start
             } else {
               let span: Double = max(
-                0.08, (s.end - s.start) * Double(v.translation.width / g.size.width))
+                0.08, (high - low) * Double(v.translation.width / g.size.width))
               let note = Note(
-                start: t, end: min(s.end, t + span),
+                start: t, end: min(high, t + span),
                 pitch: (85.0 - Double(v.startLocation.y) / 3.0).rounded())
-              guard note.end > t, t >= s.start, !s.song.protected(note),
+              guard note.end > t, t >= low, !s.song.protected(note),
                 !s.song.notes.contains(where: { $0.start < note.end && $0.end > t })
               else { return }
               let index = s.song.notes.firstIndex(where: { $0.start > t }) ?? s.song.notes.count
@@ -726,23 +799,26 @@ struct PitchPanel: View {
               s.cursor = t
             }
           })
-      }.frame(height: 130).background(.black.opacity(0.24))
+      }.frame(height: 182).clipped().task(id: s.chartID) { await s.measureVocal() }.background(
+        .black.opacity(0.24))
       HStack {
         Knob(label: "Vibrato ×", value: $s.vibratoScale, range: 0...2, reset: 1)
         Knob(label: "Glide s", value: $s.transition, range: 0.005...0.2, reset: 0.045)
-        if s.song.notes.indices.contains(s.selectedNote) {
+        if s.channel == 1 && s.song.notes.indices.contains(s.selectedNote) {
           let n = s.song.notes[s.selectedNote]
           Button("Tune selected note to guide") {
             s.process("Tune", ["begin": n.start, "end": n.end, "noteTarget": n.pitch])
           }.disabled(s.busy || n.end - n.start < 0.08 || s.song.protected(n))
         }
-        Text("Detect notes to display the measured pitch in green.").font(.caption)
+        Text("Word labels show planned timing.").font(.caption)
       }
       Notes().disabled(
-        s.song.notes.indices.contains(s.selectedNote)
-          && s.song.protected(s.song.notes[s.selectedNote]))
+        s.channel != 1
+          || (s.song.notes.indices.contains(s.selectedNote)
+            && s.song.protected(s.song.notes[s.selectedNote]))
+      )
       Text(
-        "Drag right in empty space to draw a guide note. Drag vertically to change pitch. Gold notes are protected."
+        "Edit the Lead A guide by dragging right to draw and vertically to change pitch. Gold notes are protected."
       ).font(.caption)
       HStack {
         Stepper(

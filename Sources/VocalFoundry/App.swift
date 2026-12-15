@@ -19,6 +19,7 @@ import SwiftUI
             store.cancel()
           }
           .onAppear {
+            store.connection()
             NSApp.setActivationPolicy(.regular)
             NSApp.activate(ignoringOtherApps: true)
           }
@@ -102,7 +103,7 @@ import SwiftUI
 #endif
 struct Preferences: View {
   @EnvironmentObject var s: Studio
-  @AppStorage("offline") var offline = true
+  @AppStorage("offline") var offline = false
   @AppStorage("appearance") var appearance = "Dark"
   @AppStorage("model") var model = ""
   @AppStorage("effort") var effort = ""
@@ -112,8 +113,10 @@ struct Preferences: View {
         ForEach(["Dark", "Light", "System"], id: \.self) { Text($0) }
       }
       Toggle("Offline Studio", isOn: $offline)
-      Text("When enabled, Codex is disconnected. Local audio processing stays available.")
-        .foregroundStyle(.secondary)
+      Text(
+        "Codex is enabled by default. Offline Studio blocks Codex requests. You confirm each creative request before sending."
+      )
+      .foregroundStyle(.secondary)
       TextField("Codex model (blank for account default)", text: $model)
       Picker("Reasoning", selection: $effort) {
         ForEach(["", "low", "medium", "high"], id: \.self) { Text($0.isEmpty ? "Default" : $0) }
@@ -126,7 +129,8 @@ struct Preferences: View {
             set: {
               s.settings.set($0, forKey: key)
               s.objectWillChange.send()
-            }))
+            })
+        ).onSubmit { if key == "codex" || key == "python" { s.connection() } }
       }
       Diagnostics()
       Text(
@@ -137,7 +141,7 @@ struct Preferences: View {
 }
 struct Workspace: View {
   @EnvironmentObject var s: Studio
-  @AppStorage("offline") var offline = true
+  @AppStorage("offline") var offline = false
   @State var drop = false
   let clock = Timer.publish(every: 1 / 30, on: .main, in: .common).autoconnect()
   var body: some View {
@@ -198,6 +202,7 @@ struct Workspace: View {
               }.padding(6)
             }
             Transport()
+            if s.busy { ProductionDashboard() }
             Divider()
             GeometryReader { content in
               ScrollView([.vertical, .horizontal]) {
@@ -251,7 +256,12 @@ struct Workspace: View {
         }
         Text(s.status).lineLimit(1)
         Spacer()
-        Text(offline ? "Offline Studio" : "Codex · confirm before sending")
+        Button(offline ? "Offline Studio" : s.codexStatus) { s.connection() }
+          .buttonStyle(.plain).disabled(offline)
+          .foregroundStyle(
+            s.codexStatus == "Codex ready" && !offline ? Color.green : Color.secondary
+          )
+          .help("Check Codex sign-in again. Each creative request requires confirmation.")
         Text("44.1 kHz").monospacedDigit()
       }.font(.caption).foregroundStyle(.secondary).padding(10)
     }.background(Color(nsColor: .windowBackgroundColor)).frame(minWidth: 1080, minHeight: 705)
@@ -261,6 +271,7 @@ struct Workspace: View {
       ) {
         if let file = s.pendingAudio { PreviewImport(file: file).environmentObject(s) }
       }
+      .onChange(of: offline) { _, _ in s.connection() }
       .onReceive(clock) { _ in s.tick() }
       .alert(
         "VocalFoundry",

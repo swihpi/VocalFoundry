@@ -8,7 +8,7 @@ def ask(req):
         def stop(*args):
             p.terminate()
             raise TimeoutError('Codex request stopped')
-        signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGALRM,stop);signal.alarm(240)
+        signal.signal(signal.SIGTERM,stop);signal.signal(signal.SIGALRM,stop);signal.alarm(15 if req.get('check') else 240)
         def send(obj):
             p.stdin.write(json.dumps(obj)+'\n');p.stdin.flush()
         def rpc(n,method,params):
@@ -65,4 +65,8 @@ def ask(req):
             signal.alarm(0);p.stdin.close()
             try:p.wait(2)
             except subprocess.TimeoutExpired:p.kill();p.wait()
-if __name__=='__main__':print(ask(json.load(sys.stdin)))
+if __name__=='__main__':
+    if len(sys.argv)==3 and sys.argv[1]=='--check':
+        ask(dict(codex=sys.argv[2],context='',check=True))
+    else:
+        print(ask(json.load(sys.stdin)))

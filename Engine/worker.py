@@ -122,6 +122,11 @@ def analyse(y):
 def result(file,y,**kwargs):return dict(file=file,peaks=peaks(y),**kwargs)
 def entry(r):
     op=r['op']
+    if op in ('autoProduce','visualPitch'):
+        import automatic
+        engine=sys.modules[__name__]
+        if op=='visualPitch':return automatic.chart(engine,audio(r['file']),r)
+        return automatic.run(r,engine)
     if op=='archive':return production.archive(r)
     if op=='preflight':return production.preflight(r)
     if op=='match':return production.levels(r['files'],r['begin'],r['end'])
@@ -407,8 +412,15 @@ def produce(r):
             job['lyrics']='\n\n'.join(lines)
             (td/'job.json').write_text(json.dumps(job))
             proc=subprocess.Popen([str(Path(r['comfy'])/'.venv/bin/python'),'-I','-u',str(base/'neural.py'),'job.json'],cwd=td)
-            signal.signal(signal.SIGTERM,lambda *_:proc.terminate())
-            if proc.wait():raise ValueError('Local synthesis stopped. Check model paths, Metal and log.')
+            previous=signal.getsignal(signal.SIGTERM)
+            def stop_child(*_):
+                proc.terminate()
+                raise SystemExit(143)
+            signal.signal(signal.SIGTERM,stop_child)
+            try:
+                if proc.wait():raise ValueError('Local synthesis stopped. Check model paths, Metal and log.')
+            finally:
+                signal.signal(signal.SIGTERM,previous)
             y,sr=sf.read(td/'isolated.wav',always_2d=True)
         y=y[leadin:]
         y=np.pad(y[:hi-lo],((0,max(0,hi-lo-len(y))),(0,0)))

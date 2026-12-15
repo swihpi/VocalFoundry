@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="$PWD/Build-0.9.4/VocalFoundry.app"
+app="$PWD/Build-0.9.6/VocalFoundry.app"
 if [[ "${1:-}" != --build ]] && pgrep -f "^$app/Contents/MacOS/VocalFoundry" >/dev/null; then
  osascript -e 'tell application id "ro.myprofile.VocalFoundry" to quit'
 fi
@@ -18,5 +18,5 @@ cp Engine/*.py "$app/Contents/Resources/Engine/"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 if [[ "${1:-}" == --build ]];then exit;fi
-open -n "$app"
+open "$app"
 if [[ "${1:-}" == --verify ]];then sleep 3; pgrep -x VocalFoundry;fi

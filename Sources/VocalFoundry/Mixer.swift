@@ -38,7 +38,7 @@ struct Assistant: View {
       TextField("Describe a change…", text: $s.question, axis: .vertical).lineLimit(3...7)
       Button("Send to Codex") { s.ask(s.question) }.disabled(
         s.busy || s.question.isEmpty || s.url == nil)
-      Button("Check App Server") { s.connection() }.disabled(s.busy || s.url == nil)
+      Button("Check App Server") { s.connection() }.disabled(s.busy)
       if !s.usage.isEmpty { Text(s.usage).font(.caption.monospacedDigit()) }
       Text("Text and project measurements only. Review proposed edits before applying.").font(
         .caption

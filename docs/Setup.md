@@ -4,7 +4,7 @@ Use Apple Silicon, macOS 14 or later and a Swift 6 toolchain with the macOS SDK.
 
 ## 1 · Build the app
 
-From the repository root run `bash script/build_and_run.sh --build`. This compiles the release executable, copies the Python sources and icon into the bundle and signs locally with an ad hoc signature. Open `Build-0.9.4/VocalFoundry.app`. A separate Xcode project is included.
+From the repository root run `bash script/build_and_run.sh --build`. This compiles the release executable, copies the Python sources and icon into the bundle and signs locally with an ad hoc signature. Open `Build-0.9.6/VocalFoundry.app`. A separate Xcode project is included.
 
 ## 2 · Set up the analysis interpreter
 

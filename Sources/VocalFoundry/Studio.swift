@@ -40,6 +40,20 @@ import UniformTypeIdentifiers
   @Published var streaming = ""
   @Published var usage = ""
   @Published var compactMixer = false
+  @Published var production = ProductionStatus()
+  @Published var producing = false
+  @Published var autoMix = true
+  @Published var productionMode = "Automatic"
+  @Published var retries = 3
+  @Published var autoBacking = true
+  @Published var regenerate = false
+  @Published var productionLog = [String]()
+  @Published var previewFile: URL?
+  @Published var measured = [Note]()
+  @Published var risks = [Note]()
+  @Published var labels = [WordMark]()
+  @Published var chartMessage = ""
+  var stopped = false
   @Published var busy = false
   @Published var status = "Ready"
   @Published var error = ""
@@ -105,7 +119,7 @@ import UniformTypeIdentifiers
       "separator": dataDir.appendingPathComponent("ACE/hdemucs.pt").path,
       "codex":
         "/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
-      "offline": true,
+      "offline": false,
     ])
   }
   func path(_ key: String) -> String { settings.string(forKey: key) ?? "" }
@@ -148,6 +162,11 @@ import UniformTypeIdentifiers
       song = s
     }
     section = 0
+    productionLog = song.productionHistory ?? []
+    previewFile = song.lastPreview.flatMap { name in
+      name.hasPrefix("Automatic-") && !name.contains("/") ? dir.appendingPathComponent(name) : nil
+    }
+    if page == 3 { focusVocal() }
     loadGraph()
   }
   private var dryPlayer: AVAudioPlayer?
@@ -262,6 +281,13 @@ import UniformTypeIdentifiers
     graph = nil
     url = nil
     curve = []
+    measured = []
+    risks = []
+    labels = []
+    productionLog = []
+    previewFile = nil
+    regenerate = false
+    production = ProductionStatus()
     matched = [:]
     streaming = ""
     usage = ""
@@ -365,9 +391,16 @@ import UniformTypeIdentifiers
       reset()
       url = folder
       song = s
+      productionLog = s.productionHistory ?? []
+      if let name = s.lastPreview, name.hasPrefix("Automatic-"), !name.contains("/"),
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(name).path)
+      {
+        previewFile = folder.appendingPathComponent(name)
+      }
       cursor = min(s.duration, max(0, s.playhead ?? 0))
       loadGraph()
-      page = 4
+      page = previewFile == nil ? 4 : 3
+      if page == 3 { focusVocal() }
       refreshSnapshots()
       NSDocumentController.shared.noteNewRecentDocumentURL(folder)
     } catch { self.error = error.localizedDescription }
@@ -489,6 +522,10 @@ import UniformTypeIdentifiers
       p.standardOutput = pipe
       p.standardError = pipe
       busy = true
+      if !producing {
+        production = ProductionStatus(stage: op)
+        stopped = false
+      }
       status = "Starting " + op
       job = p
       if op == "assistant" {
@@ -501,11 +538,19 @@ import UniformTypeIdentifiers
         let result = await Task.detached { () -> Result<Proposal, Error> in
           defer { try? FileManager.default.removeItem(at: tmp) }
           var log = ""
+          var carry = ""
           while true {
             let d = pipe.fileHandleForReading.availableData
             if d.isEmpty { break }
             let line = String(decoding: d, as: UTF8.self).trimmingCharacters(
               in: .whitespacesAndNewlines)
+            if op == "autoProduce" || op == "generate" {
+              carry += String(decoding: d, as: UTF8.self).replacingOccurrences(of: "\r", with: "\n")
+              let parts = carry.components(separatedBy: "\n")
+              carry = String((parts.last ?? "").suffix(1024))
+              let complete = Array(parts.dropLast())
+              await MainActor.run { for message in complete { self.production.consume(message) } }
+            }
             if op == "assistant",
               let state = try? Data(contentsOf: tmp.appendingPathComponent("stream.json")),
               let progress = try? JSONDecoder().decode(Proposal.self, from: state)
@@ -518,7 +563,7 @@ import UniformTypeIdentifiers
             log = String((log + "\n" + line).suffix(2400))
             if let last = line.split(whereSeparator: { $0.isNewline }).last, last.count < 140 {
               let update = String(last)
-              await MainActor.run { self.status = update }
+              await MainActor.run { if !self.producing { self.status = update } }
             }
           }
           p.waitUntilExit()
@@ -529,16 +574,24 @@ import UniformTypeIdentifiers
         job = nil
         status = "Ready"
         if op == "assistant" { streaming = "" }
+        if stopped {
+          producing = false
+          status = "Stopped"
+          return
+        }
         switch result {
         case .success(let r):
           if let count = r.usage { usage = count }
           done(r)
-        case .failure(let e): error = e.localizedDescription
+        case .failure(let e):
+          producing = false
+          error = e.localizedDescription
         }
       }
     } catch {
       busy = false
       job = nil
+      producing = false
       self.error = error.localizedDescription
     }
   }
@@ -547,6 +600,7 @@ import UniformTypeIdentifiers
       finishWordReview(wordJob, "Word review stopped")
       return
     }
+    stopped = true
     job?.terminate()
     renderTask?.cancel()
     status = "Stopping…"
@@ -554,13 +608,44 @@ import UniformTypeIdentifiers
   func dict<T: Encodable>(_ x: T) -> Any {
     (try? JSONSerialization.jsonObject(with: JSONEncoder().encode(x))) ?? []
   }
+  @Published private(set) var codexStatus = "Codex enabled"
+  private var accountCheck: Process?
   func connection() {
+    if let previous = accountCheck, previous.isRunning { previous.terminate() }
+    accountCheck = nil
     guard !settings.bool(forKey: "offline") else {
-      error = "Offline Studio is enabled"
+      codexStatus = "Offline Studio"
       return
     }
-    run("assistant", ["codex": path("codex"), "context": "", "check": true]) { r in
-      self.status = r.answer ?? "No response"
+    let python = path("python")
+    let cli = path("codex")
+    guard FileManager.default.isExecutableFile(atPath: python),
+      FileManager.default.isExecutableFile(atPath: cli),
+      let script = Bundle.main.resourceURL?.appendingPathComponent("Engine/assistant.py")
+    else {
+      codexStatus = "Codex unavailable · check paths in Settings"
+      return
+    }
+    let task = Process()
+    task.executableURL = URL(fileURLWithPath: python)
+    task.arguments = ["-I", script.path, "--check", cli]
+    task.currentDirectoryURL = FileManager.default.temporaryDirectory
+    task.standardInput = FileHandle.nullDevice
+    task.standardOutput = FileHandle.nullDevice
+    task.standardError = FileHandle.nullDevice
+    task.terminationHandler = { [weak self] finished in
+      Task { @MainActor in
+        guard let self, self.accountCheck === finished else { return }
+        self.accountCheck = nil
+        self.codexStatus =
+          finished.terminationStatus == 0 ? "Codex ready" : "Codex unavailable · check sign-in"
+      }
+    }
+    accountCheck = task
+    codexStatus = "Checking Codex…"
+    do { try task.run() } catch {
+      accountCheck = nil
+      codexStatus = "Codex unavailable · check Settings"
     }
   }
   func ask(_ prompt: String) {
@@ -622,23 +707,7 @@ import UniformTypeIdentifiers
         song.reading.sections[z.index].lyrics = lyric
       }
     }
-    for a in reply.actions ?? [] where (0...3).contains(a.track) {
-      let v = a.value
-      switch a.parameter {
-      case "chorus": song.tracks[a.track].chorus = min(100, max(0, v))
-      case "feedback": song.tracks[a.track].feedback = min(90, max(0, v))
-      case "cut": song.tracks[a.track].cut = min(500, max(20, v))
-      case "threshold": song.tracks[a.track].threshold = min(0, max(-45, v))
-      case "volume": song.tracks[a.track].volume = min(6, max(-60, v))
-      case "pan": song.tracks[a.track].pan = min(1, max(-1, v))
-      case "reverb": song.tracks[a.track].reverb = min(100, max(0, v))
-      case "delay": song.tracks[a.track].delay = min(100, max(0, v))
-      case "low": song.tracks[a.track].low = min(12, max(-12, v))
-      case "mid": song.tracks[a.track].mid = min(12, max(-12, v))
-      case "high": song.tracks[a.track].high = min(12, max(-12, v))
-      default: break
-      }
-    }
+    applyMix(reply.actions ?? [])
     self.reply = nil
     if let op = reply.operation, song.reading.sections.indices.contains(op.section) {
       section = op.section
@@ -745,13 +814,32 @@ import UniformTypeIdentifiers
       } catch { self.error = error.localizedDescription }
     }
   }
+  func applyMix(_ actions: [Proposal.Action]) {
+    for a in actions where (0...3).contains(a.track) {
+      let v = a.value
+      switch a.parameter {
+      case "chorus": song.tracks[a.track].chorus = min(100, max(0, v))
+      case "feedback": song.tracks[a.track].feedback = min(90, max(0, v))
+      case "cut": song.tracks[a.track].cut = min(500, max(20, v))
+      case "threshold": song.tracks[a.track].threshold = min(0, max(-45, v))
+      case "volume": song.tracks[a.track].volume = min(6, max(-60, v))
+      case "pan": song.tracks[a.track].pan = min(1, max(-1, v))
+      case "reverb": song.tracks[a.track].reverb = min(100, max(0, v))
+      case "delay": song.tracks[a.track].delay = min(100, max(0, v))
+      case "low": song.tracks[a.track].low = min(12, max(-12, v))
+      case "mid": song.tracks[a.track].mid = min(12, max(-12, v))
+      case "high": song.tracks[a.track].high = min(12, max(-12, v))
+      default: break
+      }
+    }
+  }
   func process(_ op: String, _ extra: [String: Any] = [:], remaining: Int = 1) {
     let backing = extra["independentBacking"] as? Bool == true
     let i =
       backing || op == "stack" || op == "harmony"
       ? 2 : op == "generate" ? (role == "A" ? 1 : 3) : min(3, max(1, channel))
     if song.protectTracks?.contains(i) == true
-      && !["pitch", "saveMidi", "review", "melody", "harmonyMidi"].contains(op)
+      && !["autoProduce", "pitch", "saveMidi", "review", "melody", "harmonyMidi"].contains(op)
     {
       error = "Unlock the selected performance track first."
       return
@@ -789,6 +877,27 @@ import UniformTypeIdentifiers
       r["anchor"] = anchor.file
     }
     r.merge(extra) { _, v in v }
+    if op == "autoProduce" {
+      var cast = [String: [String: String]]()
+      for (j, i) in [1, 3].enumerated() {
+        let v = song.profiles[j]
+        var person = ["name": v.name, "gender": v.gender, "tags": song.genre + ", " + v.tags]
+        person["anchor"] = song.tracks[i].takes.first(where: { $0.voiceAnchor == true })?.file
+        cast[String(i)] = person
+      }
+      r["cast"] = cast
+      r["notes"] = dict(song.notes)
+      r["begin"] = 0
+      r["end"] = song.duration
+      r["protectTracks"] = song.protectTracks ?? []
+      r["autoMix"] = autoMix
+      r["budget"] = retries
+      r["mode"] = productionMode
+      r["backing"] = autoBacking
+      r["fresh"] = regenerate || song.stale == true
+      run(op, r) { self.applyProduction($0) }
+      return
+    }
     if extra["punch"] as? Bool == true {
       guard let part = song.reading.sections.last(where: { $0.start <= limits.0 }),
         part.lyricsLocked != true || pronunciation.isEmpty
@@ -877,6 +986,10 @@ import UniformTypeIdentifiers
   }
   func render(_ dest: URL, measure: Bool = false, only: [Int]? = nil, unmastered: Bool = false) {
     guard !busy, song.duration > 0 else { return }
+    if !producing {
+      stopped = false
+      production = ProductionStatus(stage: "Mixing")
+    }
     var candidate = song
     if unmastered { candidate.master = Strip(name: "Master", bypass: true) }
     if let only {
@@ -901,8 +1014,12 @@ import UniformTypeIdentifiers
           operation: { try await task.value }, onCancel: { task.cancel() })
         busy = false
         status = "Encoding"
+        if producing {
+          production.stage = "Encoding"
+          production.fraction = 0.98
+        }
         let params: [String: Any] = [
-          "target": only == nil && !unmastered ? loudness : 0,
+          "target": only == nil && !unmastered ? (producing ? -14 : loudness) : 0,
           "alac": format == "alac" && dest.pathExtension == "m4a", "source": tmp.path,
           "output": dest.path, "bitrate": bitrate, "depth": depth, "rate": sampleRate,
           "metadata": ["title": s.title, "artist": s.artist, "album": s.album, "genre": s.genre]
@@ -910,6 +1027,16 @@ import UniformTypeIdentifiers
         ]
         run(measure ? "measure" : "export", params) { r in
           try? FileManager.default.removeItem(at: tmp)
+          if self.producing {
+            self.producing = false
+            self.previewFile = dest
+            self.production.fraction = 1
+            self.production.stage = "Complete"
+            self.productionLog += r.warnings ?? []
+            self.song.productionHistory = self.productionLog
+            self.song.lastPreview = dest.lastPathComponent
+            self.save()
+          }
           if measure {
             self.report = ([r.answer ?? ""] + (r.warnings ?? [])).joined(separator: " · ")
             self.status = "Analysis complete"
@@ -923,6 +1050,11 @@ import UniformTypeIdentifiers
         }
       } catch {
         busy = false
+        producing = false
+        if stopped {
+          status = "Stopped"
+          return
+        }
         status = "Ready"
         self.error = error.localizedDescription
       }

@@ -46,6 +46,7 @@ struct Take: Codable, Identifiable {
   var peaks: [Double]
   var analysisCost: Double?, generationSeconds: Double?, rangeStart: Double?, rangeEnd: Double?
   var voiceAnchor: Bool?
+  var productionGuide: [Note]?
   var layerGain: Double?, layerPan: Double?
   var rating: Int?
   var flags: [String]?
@@ -88,6 +89,7 @@ struct Profile: Codable, Equatable {
   static let male = ["James", "Miles", "Hudson", "Oliver", "Atlas", "Mason", "River", "Elias"]
 }
 struct Song: Codable {
+  var productionHistory: [String]?, lastPreview: String?
   var mixedGuide: Bool?
   var protectedRanges: [[Double]]?
   var protectTracks: [Int]?
@@ -114,6 +116,9 @@ struct Song: Codable {
   }
 }
 struct Proposal: Decodable {
+  var guides: [String: [Note]]?
+  var stems: [ProducedStem]?, productionLog: [String]?, renders: Int?, words: [WordMark]?,
+    risks: [Note]?
   struct Operation: Decodable {
     let kind: String
     let section: Int
@@ -217,3 +222,8 @@ extension Song {
     return min(next, region.start + ((time - region.start) / step).rounded() * step)
   }
 }
+
+struct ProducedStem: Decodable {
+  let index: Int, file: String, name: String, peaks: [Double], selected: Bool, seed: Int
+}
+struct WordMark: Decodable { let text: String, time: Double, end: Double }

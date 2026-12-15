@@ -40,7 +40,12 @@ with torch.inference_mode():
     positive=window(cue,0.,amount)[0]+window(cond,amount,1.)[0]
     neg=nodes.ConditioningZeroOut().zero_out(positive)[0]
     print('Synthesizing performance',flush=True)
+    def sampler_progress(current,total,*args,**kwargs):
+        print(f'ACE step {current} of {total}',flush=True)
+    import comfy.utils
+    comfy.utils.set_progress_bar_global_hook(sampler_progress)
     result=nodes.common_ksampler(model,seed,r['steps'],1.,'euler','simple',positive,neg,latent)[0]
+    comfy.utils.set_progress_bar_global_hook(None)
     print('Decoding performance',flush=True)
     out=vae.decode_tiled(result['samples'],tile_x=750,tile_y=1,overlap=50)[0].float().cpu().numpy()
     if not np.isfinite(out).all() or out.std()<.0001:raise ValueError('No usable audio')
