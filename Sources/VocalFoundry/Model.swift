@@ -1,6 +1,15 @@
 import Foundation
 
+struct Diction: Codable, Equatable {
+  var word: String
+  var weights: [String: Double]?
+  var spoken = ""
+  var delayMs = 0.0, length = 1.0, attack = 1.0, release = 1.0
+}
 struct Part: Codable, Equatable {
+  var diction: [String: Diction]?, editedLyrics: String?
+  var repeatOf: Int?
+
   var name: String
   var start: Double
   var instrumental = false
@@ -36,6 +45,7 @@ struct Take: Codable, Identifiable {
   var name: String
   var peaks: [Double]
   var analysisCost: Double?, generationSeconds: Double?, rangeStart: Double?, rangeEnd: Double?
+  var voiceAnchor: Bool?
   var layerGain: Double?, layerPan: Double?
   var rating: Int?
   var flags: [String]?
@@ -169,7 +179,8 @@ extension Song {
       return true
     }
     return zip(reading.sections, old.reading.sections).contains { a, b in
-      a.response != b.response || a.name != b.name || a.start != b.start || a.lyrics != b.lyrics
+      a.diction != b.diction || a.response != b.response || a.name != b.name || a.start != b.start
+        || a.lyrics != b.lyrics
         || a.singer != b.singer || a.tempo != b.tempo || a.tonality != b.tonality
         || a.beats != b.beats
         || a.harmony != b.harmony || a.instrumental != b.instrumental

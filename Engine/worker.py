@@ -3,7 +3,7 @@ from pathlib import Path
 base=Path(__file__).resolve().parent
 sys.path.insert(0,str(base))
 import production
-from phrasing import compose,preserve
+from phrasing import compose,preserve,guide_lyrics,quiet_words
 import numpy as np,soundfile as sf,imageio_ffmpeg as ff
 from scipy import signal as sig,ndimage as ndi
 from scipy.io import wavfile
@@ -22,17 +22,26 @@ def save(y):
     sf.write(f,y,S,subtype='FLOAT')
     return f
 def peaks(y):
-    x=np.abs(y).max(axis=1)
-    w=max(1,math.ceil(len(x)/2400))
-    return np.pad(x,(0,(-len(x))%w)).reshape(-1,w).max(axis=1).tolist()
+    w=max(1,math.ceil(len(y)/2400))
+    return [float(np.max(np.abs(y[i:i+w]))) for i in range(0,len(y),w)]
 def convert(src):
     f=new()
     subprocess.run([ff.get_ffmpeg_exe(),'-nostdin','-v','error','-i',src,'-vn','-ar','44100','-ac','2','-c:a','pcm_f32le',f],check=True)
+    with sf.SoundFile(f) as stream:
+        if stream.frames<=0:raise ValueError('Empty recording')
+        info=stream.frames
+    if info>44100*300:
+        # Keep long PCM files on disk while computing analysis.
+        from scipy.io import wavfile
+        rate,mapped=wavfile.read(f,mmap=True)
+        if rate!=S or mapped.shape!=(info,2):raise ValueError('Unsupported PCM format')
+        return mapped,f
     return audio(f),f
 def analyse(y):
     msg('Detecting pulse and harmony')
     dur=len(y)/S
-    if dur<2 or np.max(abs(y))<1e-5:raise ValueError('Choose a non-silent recording longer than two seconds')
+    production.resources(dur)
+    if dur<2 or max(peaks(y))<1e-5:raise ValueError('Choose a non-silent recording longer than two seconds')
     x=sig.resample_poly(y.mean(axis=1),1,4)
     win=2048;hop=110;sr=S/4
     frames=np.lib.stride_tricks.sliding_window_view(x,win)[::hop]
@@ -53,6 +62,7 @@ def analyse(y):
         t=60*fs/bpm
         return sum(w*np.interp(t*i,np.arange(len(ac)),ac,right=0) for i,w in [(1,1),(2,.72),(4,.55),(.5,.2)])*np.exp(-.6*np.log(bpm/108)**2)
     bpms=np.arange(60,186,.25)
+    ac=ac[:int(fs*5)]
     scores=[score(z) for z in bpms]
     tempo=float(bpms[np.argmax(scores)])
     ch=np.array(ch);ch/=np.maximum(1e-6,ch.sum(axis=1,keepdims=True))
@@ -107,7 +117,8 @@ def analyse(y):
         if label=='Bridge' and i+1<len(cuts) and sections[-1]['name']=='Chorus' and np.linalg.norm(vectors[i+1]-vectors[loud])<.85:
             suggestions['suggestedSolo']=True
         sections.append(dict(**suggestions,name=label,start=round(t,3),instrumental=inst,lyrics='',locked=False,singer='A',harmony='Auto'))
-    return dict(**production.evidence(y,dur,tempo),bpm=tempo,key=names[key%12]+(' minor' if key>=12 else ' major'),duration=dur,chords=chords,sections=sections,confidence=float(max(0,min(ac[round(60*fs/tempo)],1))),peak=float(abs(y).max()),rms=float(np.mean(y*y)**.5))
+    production.repetitions(sections,dur,ch,feat,fs)
+    return dict(**production.evidence(y,dur,tempo),bpm=tempo,key=names[key%12]+(' minor' if key>=12 else ' major'),duration=dur,chords=chords,sections=sections,confidence=float(max(0,min(ac[round(60*fs/tempo)],1))),peak=max(peaks(y)),rms=float(np.sqrt(sum(np.sum(chunk**2,dtype=np.float64) for chunk in np.array_split(y,max(1,int(dur/10))))/len(y)/2)))
 def result(file,y,**kwargs):return dict(file=file,peaks=peaks(y),**kwargs)
 def entry(r):
     op=r['op']
@@ -276,7 +287,10 @@ def line_review(samples,part,a,b,l,h):
     return issues
 
 def produce(r):
-    op=r['op'];files=r['files'];x=audio(files[0])
+    op=r['op'];files=r['files']
+    if Path(files[0]).name!=files[0] or Path(files[0]).is_symlink():raise ValueError('Unsafe asset name')
+    production.resources(sf.info(files[0]).duration)
+    x=audio(files[0])
     idx=r['index'];n=len(x)
     prev=audio(files[idx]) if files[idx] else np.zeros_like(x)
     if op=='melody':return melody(r,x)
@@ -313,10 +327,16 @@ def produce(r):
         for i,z,a,b in spans(r):
             area=prev[a:b]
             if len(area)<1:continue
-            if not z['instrumental']:warnings.extend(line_review(area,z,a,b,a,b))
+            audible=(idx not in (1,3) or z.get('singer','A') in ('Both','A' if idx==1 else 'B'))
+            if not z['instrumental'] and audible:
+                onset=production.vocal_onset(area)
+                if z['lyrics'] and onset is not None and onset>S*1.5:
+                    warnings.append(f'{a/S:.3f}s • voice enters {onset/S:.2f}s into section. Check for late entry.')
+                warnings.extend(line_review(area,z,a,b,a,b))
+                warnings.extend(quiet_words(area,z,a/S,b/S,r['bpm'],a/S))
             if abs(area).max()>=1:warnings.append(f"{a/S:.2f}s • possible clipping")
             if z['instrumental'] and area.std()>.01:warnings.append(f"{a/S:.2f}s • vocal in instrumental region")
-            if not z['instrumental'] and z['lyrics'] and area.std()<.012:warnings.append(f"{a/S:.2f}s • check for missing words")
+            if audible and not z['instrumental'] and z['lyrics'] and area.std()<.012:warnings.append(f"{a/S:.2f}s • check for missing words")
             if len(z['lyrics'].split())>3.4*(b-a)/S:warnings.append(f"{a/S:.2f}s • dense lyric phrasing")
         for z in notes:
             if z['end']-z['start']<.3:continue
@@ -327,6 +347,10 @@ def produce(r):
     lo=max(0,round(S*r['begin']));hi=min(n,round(S*r['end']))
     if hi-lo<.08*S:raise ValueError('Select a longer interval')
     target=prev.copy();parts=list(spans(r));warnings=[]
+    if op=='alignEntry':
+        if not any(a==lo and b==hi and not z['instrumental'] and not z['locked'] and not z.get('performanceLocked') for _,z,a,b in parts):
+            raise ValueError('Select one unlocked vocal section.')
+        if any(u*S<hi and v*S>lo for u,v in r.get('protectedRanges',[])):raise ValueError('A protected range overlaps this section.')
     if op=='stack':
         stack=np.zeros_like(prev)
         for layer in r['layers']:
@@ -346,7 +370,11 @@ def produce(r):
             if r.get('pronunciation','').strip():
                 if z.get('lyricsLocked'):raise ValueError('Unlock lyrics to change pronunciation.')
                 z['lyrics']=r['pronunciation'].strip()
-            r=dict(r,guide=files[idx],mixedGuide=False,pickup=False)
+            guideFile=files[idx]
+            if r.get('anchor'):
+                anchored=audio(r['anchor'])[lo:hi]
+                if len(anchored) and anchored.std()>.006:guideFile=r['anchor']
+            r=dict(r,guide=guideFile,mixedGuide=False,pickup=False)
         if not r.get('notes') and not r.get('guide'):r['notes']=melody(r,x)['notes']
         if hi-lo<5*S:raise ValueError('Select at least five seconds for ACE-Step')
         lines=[];cue=x[lo:hi]*.59
@@ -355,7 +383,7 @@ def produce(r):
             silent=z['instrumental'] or z['singer'] not in [r['role'],'Both']
             label=z['name'].strip().replace('[','').replace(']','')
             if label.lower()=='final chorus':label='Chorus'
-            lines.append(('[Instrumental Intro]' if i==0 else '[Instrumental]') if silent else '['+label+']\n'+z['lyrics'])
+            lines.append(('[Instrumental Intro]' if i==0 else '[Instrumental]') if silent else '['+label+']\n'+guide_lyrics(z,r['bpm'],a/S,b/S))
         if not any('\n' in q and q.split('\n',1)[1].strip() for q in lines):raise ValueError('Write lyrics for this singer first')
         leadin=0
         if r.get('guide'):
@@ -387,7 +415,7 @@ def produce(r):
         if r.get('punch'):
             y=y[patch[0]-lo:patch[1]-lo]
             lo,hi=patch
-        if np.max(abs(y))<.005:raise ValueError('No audible vocal. Try a guide or another seed.')
+        if np.max(abs(y))<.005:raise ValueError('No audible vocal. Select the full verse for context, change the seed or attach a vocal guide.')
     elif op=='harmony':
         if not files[1]:raise ValueError('Load a lead vocal')
         source=audio(files[1])
@@ -401,6 +429,7 @@ def produce(r):
             frag=y[l-lo:h-lo]
             if frag.std()<.014:warnings.append(z['name']+' • weak or missing vocal')
             warnings.extend(line_review(frag,z,a,b,l,h))
+            warnings.extend(quiet_words(frag,z,a/S,b/S,r['bpm'],l/S))
         elif op=='harmony':
             if z['instrumental']:
                 target[l:h]=0;continue
@@ -443,6 +472,9 @@ def produce(r):
             if treatment=='Double':
                 d=min(len(frag),round(.024*S))
                 frag[d:]+=frag[:-d].copy()[:,::-1]*r['amount']*.45
+        elif op=='alignEntry':
+            frag,seconds=production.align_entry(prev[l:h])
+            warnings.append(f'{l/S:.3f}s • advanced the entrance by {seconds:.2f}s. Check the last word.')
         elif op=='move':
             j=np.arange(l,h)-round(S*r['shift']/1000)
             frag=prev[j.clip(l,h-1)]*((j>=l)&(j<h))[:,None]
@@ -458,11 +490,14 @@ def produce(r):
     if op=='generate':
         flags,penalty=production.check(target,x,notes,r)
         warnings+=flags
-        if files[idx]:
-            distance=production.tone_distance(prev[lo:hi],target[lo:hi])
+        if files[idx] or r.get('anchor'):
+            anchor=audio(r['anchor']) if r.get('anchor') else prev
+            distance=production.tone_distance(anchor[lo:hi],target[lo:hi])
+            if distance is None and r.get('anchor'):
+                distance=production.tone_distance(anchor,target[lo:hi])
             if distance is not None:
                 penalty+=distance*3
-                if distance>.26:warnings.append('Tone differs from the active take. Compare the singer and recording by ear.')
+                if distance>.26:warnings.append('Tone differs from the reference take. Compare the singer and recording by ear.')
     return result(save(target),target,notes=notes,warnings=warnings,penalty=penalty+10*len(warnings))
 if __name__=='__main__':
     req=json.loads(Path(sys.argv[1]).read_text())

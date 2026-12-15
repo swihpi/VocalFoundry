@@ -57,7 +57,7 @@ def evidence(x,dur,tempo):
     # windows do not change the ruler or the project's authoritative BPM.
     hop=441
     data=x[:len(x)//hop*hop].reshape(-1,hop,2)
-    envelope=np.sqrt(np.mean(data**2,axis=(1,2)))
+    envelope=np.concatenate([np.sqrt(np.mean(block**2,axis=(1,2))) for block in np.array_split(data,max(1,len(data)//1000))])
     onsets=np.maximum(0,np.diff(np.log(envelope+.0001)))
     pulse=[]
     for j in range(0,len(onsets)-600,800):
@@ -178,3 +178,63 @@ def tone_distance(a,b):
     x,y=envelope(a),envelope(b)
     if x is None or y is None:return None
     return float(np.clip(1-x@y,0,1))
+
+def repetitions(sections,duration,chroma,features,fs):
+    """Align the chord and timbre contours of similarly sized passages."""
+    patterns=[]
+    for i,part in enumerate(sections):
+        a=part['start']
+        b=sections[i+1]['start'] if i+1<len(sections) else duration
+        if b-a<4 or part['instrumental'] or part.get('suggestedSolo'):continue
+        cuts=np.linspace(round(a*fs),min(len(chroma),round(b*fs)),17,dtype=int)
+        harmony=np.array([chroma[l:h].mean(0) for l,h in zip(cuts,cuts[1:])])
+        harmony/=np.maximum(1e-8,np.linalg.norm(harmony,axis=1,keepdims=True))
+        color=features[cuts[0]:cuts[-1]].mean(0)
+        best=.84
+        for j,length,other,tone in patterns:
+            if abs(length/(b-a)-1)>.15:continue
+            score=float(np.mean(np.sum(other*harmony,axis=1))-.06*np.linalg.norm(color-tone))
+            if score>best:
+                part['repeatOf']=j
+                best=score
+        patterns.append((i,b-a,harmony,color))
+    # A single loud passage is insufficient evidence of a refrain.
+    if sum(z['name']=='Chorus' for z in sections)==1:
+        for z in sections:
+            if z['name']=='Chorus' and 'repeatOf' not in z:z['name']='Section'
+
+def resources(seconds,available=None,free=None):
+    """Check temporary PCM and working buffers before allocating a render."""
+    import shutil
+    if available is None:
+        if hasattr(os,'sysconf') and 'SC_PHYS_PAGES' in os.sysconf_names:
+            available=os.sysconf('SC_PHYS_PAGES')*os.sysconf('SC_PAGE_SIZE')
+        elif os.uname().sysname=='Darwin':
+            available=int(subprocess.check_output(['/usr/sbin/sysctl','-n','hw.memsize']))
+    need=math.ceil(seconds*S*8)
+    if available and available>0 and need*7>available*.75:
+        raise ValueError('Insufficient memory for this length. Split the source into shorter files before processing.')
+    if free is None:free=shutil.disk_usage('.').free
+    if free<need*3+32*1024**2:raise ValueError('Insufficient project space for audio and temporary renders.')
+
+def vocal_onset(samples):
+    """First sustained onset in 20 ms frames, ignoring low-level separator bleed."""
+    hop=S//50
+    frames=samples[:len(samples)//hop*hop].reshape(-1,hop,2)
+    if len(frames)<5:return None
+    level=np.sqrt(np.mean(frames**2,axis=(1,2)))
+    threshold=max(.005,float(np.percentile(level,95))*.12)
+    voice=np.flatnonzero(np.convolve((level>threshold).astype(int),np.ones(5),'valid')>=4)
+    if not len(voice):return None
+    return int(voice[0])*hop
+
+def align_entry(samples,lead=.16):
+    onset=vocal_onset(samples)
+    if onset is None:raise ValueError('No sustained voice in the section.')
+    shift=onset-round(S*lead)
+    if shift<round(.18*S):raise ValueError('No late entry detected. The source remains active.')
+    result=np.zeros_like(samples)
+    result[:-shift]=samples[shift:]
+    fade=min(round(S*.015),len(samples)-shift)
+    result[len(samples)-shift-fade:len(samples)-shift]*=np.linspace(1,0,fade)[:,None]
+    return result,shift/S

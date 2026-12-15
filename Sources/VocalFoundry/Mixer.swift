@@ -115,8 +115,8 @@ struct StripView: View {
       Capsule().fill(colors[i]).frame(height: 3)
       Text(t.name).font(.headline)
       HStack {
-        Toggle("M", isOn: $t.mute)
-        if i != 4 { Toggle("S", isOn: $t.solo) }
+        Toggle("M", isOn: $t.mute).accessibilityLabel("Mute " + t.name)
+        if i != 4 { Toggle("S", isOn: $t.solo).accessibilityLabel("Solo " + t.name) }
         Toggle("Dry", isOn: $t.bypass)
       }.toggleStyle(.button).controlSize(.small)
       HStack {
@@ -133,7 +133,8 @@ struct StripView: View {
         Knob(label: "Pan", value: $t.pan, range: -1...1)
         Slider(value: $t.volume, in: -60...6).frame(width: 124).rotationEffect(.degrees(-90)).frame(
           width: 44, height: 130
-        ).tint(colors[i])
+        ).tint(colors[i]).accessibilityLabel(t.name + " volume").accessibilityValue(
+          "\(t.volume,specifier:"%.1f") decibels")
         ZStack(alignment: .bottom) {
           Capsule().fill(.secondary.opacity(0.15))
           Capsule().fill(

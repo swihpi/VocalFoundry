@@ -132,12 +132,14 @@ struct PartRow: View {
         copy.start = s.cursor
         copy.lyrics = ""
         s.song.reading.sections.insert(copy, at: i + 1)
+        for j in s.song.reading.sections.indices { s.song.reading.sections[j].repeatOf = nil }
       }.disabled(p.protectedStructure || s.cursor <= p.start + 0.25 || s.cursor >= stop - 0.25)
       Button("Merge") {
         s.checkpoint()
         s.section = 0
         s.song.reading.sections[i - 1].lyrics += "\n" + p.lyrics
         s.song.reading.sections.remove(at: i)
+        for j in s.song.reading.sections.indices { s.song.reading.sections[j].repeatOf = nil }
       }.disabled(
         i == 0 || p.protectedStructure
           || (i > 0 && s.song.reading.sections[i - 1].protectedStructure))
@@ -298,9 +300,19 @@ struct Writing: View {
               }.disabled(p.locked || p.lyricsLocked == true)
               Lock(i: i)
             }
+            if let repeatOf = p.repeatOf, s.song.reading.sections.indices.contains(repeatOf),
+              repeatOf < i
+            {
+              Button("Copy earlier words from " + stamp(s.song.reading.sections[repeatOf].start)) {
+                s.checkpoint()
+                s.song.reading.sections[i].lyrics = s.song.reading.sections[repeatOf].lyrics
+              }.disabled(p.protectedStructure || s.song.reading.sections[repeatOf].lyrics.isEmpty)
+            }
             TextEditor(text: $s.song.reading.sections[i].lyrics).frame(height: 102).font(
               .system(size: 15)
             ).disabled(p.locked || p.lyricsLocked == true)
+            DictionEditor(part: $s.song.reading.sections[i]).disabled(
+              p.locked || p.lyricsLocked == true)
           }.padding(12).background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 10))
         }
       }
@@ -505,7 +517,18 @@ struct Generation: View {
         "Checks flag gaps and pitch risks. Listen for missing or changed words even when no warnings appear."
       ).font(.callout).foregroundStyle(.secondary)
       ForEach(Array(s.song.warnings.enumerated()), id: \.offset) { _, warning in
-        Text(warning).foregroundStyle(.orange)
+        if let token = warning.split(separator: " ").first, token.hasSuffix("s"),
+          let time = Double(token.dropLast())
+        {
+          Button(warning) {
+            s.section = s.song.reading.sections.lastIndex(where: { $0.start <= time }) ?? 0
+            s.scope = "Selection"
+            s.seek(max(s.start, time - 0.1))
+            s.preview = min(2.5, s.end - s.cursor)
+          }.buttonStyle(.plain).foregroundStyle(.orange).help("Select this passage for review")
+        } else {
+          Text(warning).foregroundStyle(.orange)
+        }
       }
       PerformanceProtection()
       BackingEditor()
@@ -557,6 +580,23 @@ struct Takes: View {
               Button("\(score) stars") { s.song.tracks[c].takes[i].rating = score }
             }
           }.frame(width: 68)
+          if c == 1 || c == 3 {
+            Button {
+              let select = take.voiceAnchor != true
+              for j in s.song.tracks[c].takes.indices {
+                s.song.tracks[c].takes[j].voiceAnchor = select && i == j
+              }
+            } label: {
+              Image(
+                systemName: take.voiceAnchor == true
+                  ? "person.crop.circle.fill.badge.checkmark" : "person.crop.circle")
+            }
+            .help(
+              "Pin this take as the tone reference for future vocal checks. Only one reference per singer."
+            )
+            .accessibilityLabel("Use " + take.name + " as singer reference").accessibilityValue(
+              take.voiceAnchor == true ? "Selected" : "Off")
+          }
           Text("Seed \(take.seed)").foregroundStyle(.secondary)
           if let elapsed = take.generationSeconds {
             Text("\(elapsed,specifier:"%.1f") s").help(
@@ -611,6 +651,12 @@ struct PitchPanel: View {
           "Use on-device speech recognition for the selected section and singer. Recognition of singing can be inaccurate."
         )
         Button("Check take") { s.process("review") }
+        Button("Align entry") {
+          s.scope = "Section"
+          s.process("alignEntry")
+        }.help(
+          "Create an alternate take by moving the first sustained vocal near the start of this section. Keeps a short breath and protects other sections."
+        ).disabled(!(1...3).contains(s.channel))
         Button("Detect notes") { s.process("pitch") }
         Slider(value: $s.tune, in: 0...1).frame(width: 100)
         Button("Tune range") { s.process("Tune") }
@@ -760,5 +806,83 @@ struct SectionMapRow: View {
         }
       }
     }.disabled(part.protectedStructure)
+  }
+}
+
+struct DictionEditor: View {
+  @Binding var part: Part
+  @State private var selected = 0
+  var words: [String] {
+    part.lyrics.split(separator: "\n").filter {
+      !$0.trimmingCharacters(in: .whitespaces).hasPrefix("[")
+    }.flatMap { line in
+      String(line).matches(of: /[\w’']+/).map { String($0.output) }
+    }
+  }
+  var body: some View {
+    let list = words
+    if !list.isEmpty {
+      DisclosureGroup("Word timing and pronunciation") {
+        let i = min(selected, list.count - 1)
+        let key = String(i)
+        let edit = Binding<Diction>(
+          get: {
+            if part.editedLyrics == part.lyrics, let e = part.diction?[key], e.word == list[i] {
+              return e
+            }
+            return Diction(word: list[i])
+          },
+          set: { value in
+            if part.editedLyrics != part.lyrics {
+              part.diction = [:]
+              part.editedLyrics = part.lyrics
+            }
+            if part.diction == nil { part.diction = [:] }
+            part.diction?[key] = value
+          })
+        HStack {
+          Picker("Word", selection: $selected) {
+            ForEach(list.indices, id: \.self) { j in Text(String(j + 1) + " · " + list[j]).tag(j) }
+          }.frame(width: 210)
+          TextField("Sing as (optional)", text: edit.spoken)
+          Button("Reset word") { part.diction?[key] = nil }
+        }
+        HStack {
+          control("Onset ms", edit.delayMs, -150...150)
+          control("Duration", edit.length, 0.6...1.35)
+          control("Attack", edit.attack, 0.35...2)
+          control("Release", edit.release, 0.35...2)
+        }
+        let chunks = edit.wrappedValue.spoken.split(separator: "-").map(String.init)
+        if chunks.count > 1 && chunks.count <= 8 {
+          Text("Sound lengths · relative weights within this word").font(.caption)
+          LazyVGrid(columns: [GridItem(.adaptive(minimum: 135))]) {
+            ForEach(chunks.indices, id: \.self) { j in
+              control(
+                chunks[j],
+                Binding(
+                  get: { edit.wrappedValue.weights?[String(j)] ?? 1 },
+                  set: { v in
+                    var changed = edit.wrappedValue
+                    var weights = changed.weights ?? [:]
+                    weights[String(j)] = v
+                    changed.weights = weights
+                    edit.wrappedValue = changed
+                  }), 0.25...3)
+            }
+          }
+        }
+        Text(
+          "Split sounds with a hyphen, such as fer-ree. Very short words stay joined. Respelling affects generation. Timing and consonant controls shape the temporary word guide. Changes to the lyric suspend prior word edits."
+        ).font(.caption)
+      }.onChange(of: part.lyrics) { _, _ in selected = 0 }
+    }
+  }
+  func control(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>) -> some View
+  {
+    VStack {
+      Text(title + " " + value.wrappedValue.formatted(.number.precision(.fractionLength(2))))
+      Slider(value: value, in: range).accessibilityLabel(title)
+    }
   }
 }

@@ -6,8 +6,8 @@
 <key>CFBundleIconFile</key><string>Artwork</string>
 <key>CFBundleIdentifier</key><string>ro.myprofile.VocalFoundry</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.9.3</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>0.9.4</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>NSSpeechRecognitionUsageDescription</key><string>Compare the selected vocal section with your lyrics using on-device recognition only.</string>
 <key>NSMicrophoneUsageDescription</key><string>Record a vocal or hummed melody guide in your song project.</string>
 <key>NSPrincipalClass</key><string>NSApplication</string>

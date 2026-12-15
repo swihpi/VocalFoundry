@@ -53,7 +53,7 @@ def encode(r):
         check=subprocess.run([ff.get_ffmpeg_exe(),'-nostdin','-hide_banner','-i',str(tmp),'-f','null','-'],capture_output=True,check=True,text=True)
         if str(r['rate'])+' Hz' not in check.stderr or 'stereo' not in check.stderr:raise ValueError('Format validation failed')
         if ext in ['.wav','.flac','.mp3','.aiff'] and abs(sf.info(tmp).duration-sf.info(src).duration)>.08:raise ValueError('Duration mismatch')
-        response=inspect(tmp) if target else {}
+        response=inspect(tmp)
         os.replace(tmp,out)
     return response
 def arranged(r,i,src):

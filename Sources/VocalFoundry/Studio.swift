@@ -61,6 +61,8 @@ import UniformTypeIdentifiers
   @Published var depth = 24
   @Published var sampleRate = 44100
   @Published var spectrum = [Float]()
+  @Published var inputDB: Float = -90
+  @Published var recordedSeconds = 0.0
   @Published var recording = false
   @Published var pendingAudio: URL?
   @Published var recentAudio: [String] =
@@ -120,7 +122,8 @@ import UniformTypeIdentifiers
     do {
       let f = url.appendingPathComponent("Project.json")
       if let old = try? Data(contentsOf: f),
-        (try? JSONDecoder().decode(Song.self, from: old)) != nil
+        let previous = try? JSONDecoder().decode(Song.self, from: old),
+        (try? validate(previous, url, metadataOnly: true)) != nil
       {
         try old.write(to: url.appendingPathComponent("Recovery.json"), options: .atomic)
       }
@@ -228,6 +231,16 @@ import UniformTypeIdentifiers
     } catch { self.error = error.localizedDescription }
   }
   func tick() {
+    if recording, let mic = recorder {
+      guard mic.isRecording else {
+        toggleRecording()
+        return
+      }
+      mic.updateMeters()
+      let level = mic.averagePower(forChannel: 0)
+      inputDB = level.isFinite ? max(-160, min(level, 0)) : -160
+      recordedSeconds = mic.currentTime
+    }
     if let player = dryPlayer, !player.isPlaying || player.currentTime >= dryEnd { stop() }
     guard playing, let graph else { return }
     cursor = graph.time
@@ -269,7 +282,7 @@ import UniformTypeIdentifiers
     pronunciation = ""
     status = "Ready"
   }
-  func validate(_ s: Song, _ folder: URL, locate: Bool = false) throws {
+  func validate(_ s: Song, _ folder: URL, locate: Bool = false, metadataOnly: Bool = false) throws {
     guard
       (s.protectedRanges ?? []).allSatisfy({
         $0.count == 2 && $0[0] >= 0 && $0[1] > $0[0] && $0[1] <= s.duration
@@ -292,6 +305,12 @@ import UniformTypeIdentifiers
           && $0.delayTime >= 0 && $0.delayTime <= 2000
       })
     else { throw problem("Unsupported project") }
+    guard [2, 3, 4, 6].contains(s.meter),
+      s.reading.sections.allSatisfy({ $0.start >= 0 && $0.start < s.duration }),
+      zip(s.reading.sections, s.reading.sections.dropFirst()).allSatisfy({ $0.start < $1.start }),
+      !s.tracks[0].file.isEmpty
+    else { throw problem("Invalid arrangement") }
+    if metadataOnly { return }
     for f in s.tracks.flatMap({ $0.takes.map(\.file) }) + [s.guide] where !f.isEmpty {
       let path = folder.appendingPathComponent(f)
       guard !f.contains("/"), f.hasSuffix(".wav"),
@@ -316,11 +335,6 @@ import UniformTypeIdentifiers
         try FileManager.default.copyItem(at: source, to: path)
       }
     }
-    guard [2, 3, 4, 6].contains(s.meter),
-      s.reading.sections.allSatisfy({ $0.start >= 0 && $0.start < s.duration }),
-      zip(s.reading.sections, s.reading.sections.dropFirst()).allSatisfy({ $0.start < $1.start }),
-      !s.tracks[0].file.isEmpty
-    else { throw problem("Invalid arrangement") }
   }
   func open(_ file: URL) {
     guard !busy, !recording else { return }
@@ -330,14 +344,22 @@ import UniformTypeIdentifiers
       return
     }
     do {
-      let s: Song
+      var s: Song
       do {
         s = try JSONDecoder().decode(
           Song.self, from: Data(contentsOf: folder.appendingPathComponent("Project.json")))
+        try validate(s, folder, metadataOnly: true)
       } catch {
         s = try JSONDecoder().decode(
           Song.self, from: Data(contentsOf: folder.appendingPathComponent("Recovery.json")))
-        self.error = "Recovered the previous project state."
+        try validate(s, folder, metadataOnly: true)
+        let damaged = folder.appendingPathComponent("Project.json")
+        if FileManager.default.fileExists(atPath: damaged.path) {
+          try FileManager.default.copyItem(
+            at: damaged, to: folder.appendingPathComponent("Damaged-" + UUID().uuidString + ".json")
+          )
+        }
+        self.error = "Recovered the previous project state. The damaged file was preserved."
       }
       try validate(s, folder, locate: true)
       reset()
@@ -675,9 +697,13 @@ import UniformTypeIdentifiers
       stop()
       recording = false
       self.recorder = nil
-      add(recorder.url, 4)
+      do {
+        try Self.validateRecording(recorder.url)
+        add(recorder.url, 4)
+      } catch { self.error = error.localizedDescription }
       return
     }
+    guard !busy, let originalURL = url, song.duration > 0 else { return }
     let alert = NSAlert()
     alert.messageText = "Record a private melody guide?"
     alert.informativeText =
@@ -690,6 +716,7 @@ import UniformTypeIdentifiers
         error = "Enable microphone access in System Settings to capture a guide."
         return
       }
+      guard originalURL == url, !busy, !recording else { return }
       do {
         stop()
         loop = false
@@ -701,7 +728,12 @@ import UniformTypeIdentifiers
             AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 44100, AVNumberOfChannelsKey: 1,
             AVLinearPCMBitDepthKey: 16,
           ])
-        guard mic.record() else { throw problem("Unable to start microphone") }
+        mic.isMeteringEnabled = true
+        inputDB = -90
+        recordedSeconds = 0
+        guard mic.prepareToRecord(), mic.record() else {
+          throw problem("Unable to start microphone")
+        }
         recorder = mic
         recording = true
         play()
@@ -752,6 +784,10 @@ import UniformTypeIdentifiers
     if op == "generate" || op == "saveMidi" || op == "audition" { r["notes"] = dict(song.notes) }
     r["protectedNotes"] = dict(song.notes)
     r["composeOnly"] = op == "melody"
+    if op == "generate", let anchor = song.tracks[i].takes.first(where: { $0.voiceAnchor == true })
+    {
+      r["anchor"] = anchor.file
+    }
     r.merge(extra) { _, v in v }
     if extra["punch"] as? Bool == true {
       guard let part = song.reading.sections.last(where: { $0.start <= limits.0 }),
@@ -772,8 +808,8 @@ import UniformTypeIdentifiers
       if res.file != nil {
         let previous = self.song.tracks[i].active
         let suspect = op == "generate" && !(res.warnings ?? []).isEmpty
-        let repair = extra["punch"] as? Bool == true
-        let label = repair ? "Phrase candidate" : op
+        let repair = extra["punch"] as? Bool == true || op == "alignEntry"
+        let label = op == "alignEntry" ? "Earlier entry" : (repair ? "Phrase candidate" : op)
         self.take(
           i, res, "\(label) · \(self.song.tracks[i].takes.count+1)",
           activate: self.song.tracks[i].takes.isEmpty || (!repair && !suspect))
@@ -794,6 +830,10 @@ import UniformTypeIdentifiers
         self.channel = i
         self.loadGraph()
         self.cursor = from
+        if op == "alignEntry" {
+          self.status =
+            "Original kept. Listen dry, then use Comp range to accept the earlier entry."
+        }
         if op == "generate" {
           self.song.seed = (self.song.seed + 1) % 1_000_000_000
           if repair {
@@ -874,8 +914,11 @@ import UniformTypeIdentifiers
             self.report = ([r.answer ?? ""] + (r.warnings ?? [])).joined(separator: " · ")
             self.status = "Analysis complete"
           } else {
-            if let line = r.answer { self.report = line }
-            self.status = "Saved " + dest.lastPathComponent
+            let warnings = r.warnings ?? []
+            self.report = ([r.answer ?? ""] + warnings).joined(separator: " · ")
+            self.status =
+              "Saved " + dest.lastPathComponent
+              + (warnings.isEmpty ? "" : " · " + warnings.joined(separator: " · "))
           }
         }
       } catch {
@@ -944,5 +987,29 @@ import UniformTypeIdentifiers
         self.error = error.localizedDescription
       }
     }
+  }
+}
+
+extension Studio {
+  static func validateRecording(_ file: URL) throws {
+    let source = try AVAudioFile(forReading: file)
+    guard Double(source.length) / source.processingFormat.sampleRate >= 0.25,
+      let buffer = AVAudioPCMBuffer(pcmFormat: source.processingFormat, frameCapacity: 8192)
+    else { throw problem("Recording too short. Previous guide retained.") }
+    var peak: Float = 0
+    while source.framePosition < source.length {
+      try source.read(into: buffer)
+      guard buffer.frameLength > 0, let data = buffer.floatChannelData else {
+        throw problem("Recording was interrupted. Previous guide retained.")
+      }
+      for i in 0..<Int(buffer.frameLength) { peak = max(peak, abs(data[0][i])) }
+      if peak > 0.001 { return }
+    }
+    throw problem("No audible microphone input. Check your input device. Previous guide retained.")
+  }
+  func stepSection(_ offset: Int) {
+    guard !song.reading.sections.isEmpty, !recording else { return }
+    section = min(max(0, section + offset), song.reading.sections.count - 1)
+    seek(start)
   }
 }

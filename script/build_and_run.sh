@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
-app="$PWD/Build-0.9.3/VocalFoundry.app"
+app="$PWD/Build-0.9.4/VocalFoundry.app"
 if [[ "${1:-}" != --build ]] && pgrep -f "^$app/Contents/MacOS/VocalFoundry" >/dev/null; then
  osascript -e 'tell application id "ro.myprofile.VocalFoundry" to quit'
 fi

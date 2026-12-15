@@ -72,3 +72,50 @@ def compose(r,scale,names):
                 last=min([n for n in local if center-7<=n<=center+9],key=score)
                 notes.append(dict(start=at,end=at+.96*(h-t)/num,pitch=last))
     return preserve(r,notes)
+
+def word_plan(part,start,stop,bpm):
+    """Match edits by ordinal and spelling. Never transfer an edit to a different word."""
+    edits=part.get('diction',{}) if part.get('editedLyrics')==part['lyrics'] else {}
+    for index,(word,t,end,*_) in enumerate(phrases(part,start,stop,bpm)):
+        edit=edits.get(str(index),{})
+        if edit.get('word')!=word:edit={}
+        spoken=edit.get('spoken','').strip() or word
+        if not re.fullmatch(r"[\w’' -]{1,80}",spoken) or spoken.startswith('-'):spoken=word
+        delay=max(-.15,min(.15,edit.get('delayMs',0)/1000))
+        length=max(.6,min(1.35,edit.get('length',1)))
+        onset=max(start,min(stop-.04,t+delay))
+        yield word,spoken,onset,min(stop,onset+(end-t)*length),edit
+
+def guide_lyrics(part,bpm,start,stop):
+    replacements=iter(w[1] for w in word_plan(part,start,stop,bpm))
+    return '\n'.join(line if line.strip().startswith('[') else re.sub(r"[\w’']+",lambda m:next(replacements,m.group()),line)
+                     for line in part['lyrics'].splitlines())
+
+def quiet_words(samples,part,start,stop,bpm,offset):
+    """Flag low-energy windows, without implying a transcript."""
+    findings=[]
+    if not len(samples):return findings
+    rms=float((samples**2).mean()**.5)
+    if rms<.004:return findings
+    for word,_,a,b,_ in word_plan(part,start,stop,bpm):
+        l=round((a-offset)*44100);h=round((b-offset)*44100)
+        if l<0 or h>len(samples) or b-a<.25:continue
+        region=samples[l:h]
+        if (region**2).mean() < (.09*rms)**2:
+            findings.append(f'{a:.2f}s • quiet word window “{word}” · check timing or omission')
+    return findings[:8]
+
+def articulation(word,start,stop,edit):
+    """Split an explicit hyphenated pronunciation into individually timed cues."""
+    units=[s.strip() for s in word.split('-') if s.strip()]
+    if not edit.get('spoken') or len(units)<2 or len(units)>8 or stop-start<.1*len(units):
+        yield word,start,stop
+        return
+    weights=edit.get('weights') or {}
+    amounts=[min(3,max(.25,float(weights.get(str(i),1)))) for i in range(len(units))]
+    available=stop-start-.1*len(units)
+    cursor=start
+    for i,unit in enumerate(units):
+        end=stop if i==len(units)-1 else cursor+.1+available*amounts[i]/sum(amounts)
+        yield unit,cursor,end
+        cursor=end

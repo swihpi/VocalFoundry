@@ -36,6 +36,23 @@ import SwiftUI
               "s", modifiers: [.command, .shift])
             Button("Duplicate Project…") { store.duplicate(switchToCopy: false) }
           }
+          CommandMenu("Navigate") {
+            ForEach(0..<5, id: \.self) { i in
+              Button(["Analyse", "Lyrics", "Vocals", "Generate", "Studio"][i]) {
+                store.mode = false
+                store.page = i
+              }
+              .keyboardShortcut(KeyEquivalent(Character(String(i + 1))), modifiers: [.command])
+              .disabled(store.song.duration == 0 || store.busy)
+            }
+            Button("Previous section") { store.stepSection(-1) }.keyboardShortcut(
+              .leftArrow, modifiers: [.command, .option])
+            Button("Next section") { store.stepSection(1) }.keyboardShortcut(
+              .rightArrow, modifiers: [.command, .option])
+            Button("Stop processing") { store.cancel() }.keyboardShortcut(
+              ".", modifiers: [.command]
+            ).disabled(!store.busy)
+          }
           CommandMenu("Song") {
             Button("Play / Pause") { store.play() }.keyboardShortcut(" ", modifiers: [])
             Button("Loop Section") { store.loop.toggle() }.keyboardShortcut("l")
@@ -227,7 +244,11 @@ struct Workspace: View {
           ProgressView().controlSize(.small)
           Button("Stop") { s.cancel() }
         }
-        if s.recording { Button("Finish recording") { s.toggleRecording() }.tint(.red) }
+        if s.recording {
+          Text("Input " + stamp(s.recordedSeconds) + " · " + String(Int(s.inputDB)) + " dB")
+            .monospacedDigit()
+          Button("Finish recording") { s.toggleRecording() }.tint(.red)
+        }
         Text(s.status).lineLimit(1)
         Spacer()
         Text(offline ? "Offline Studio" : "Codex · confirm before sending")
@@ -295,12 +316,12 @@ struct Transport: View {
         s.seek(0)
       } label: {
         Image(systemName: "backward.end.fill")
-      }
+      }.accessibilityLabel("Return to beginning")
       Button {
         s.play()
       } label: {
         Image(systemName: s.playing ? "pause.fill" : "play.fill").frame(width: 30)
-      }.buttonStyle(.borderedProminent).tint(ink)
+      }.buttonStyle(.borderedProminent).tint(ink).accessibilityLabel(s.playing ? "Pause" : "Play")
       Button {
         if s.recording {
           s.toggleRecording()
@@ -310,9 +331,10 @@ struct Transport: View {
         }
       } label: {
         Image(systemName: "stop.fill")
-      }
+      }.accessibilityLabel("Stop playback or recording")
       Toggle(isOn: $s.loop) { Image(systemName: "repeat") }.toggleStyle(.button).help(
-        "Loop selected section")
+        "Loop selected section"
+      ).accessibilityLabel("Loop selected section")
       Text(stamp(s.cursor) + "  /  " + stamp(s.song.duration)).font(
         .system(.body, design: .monospaced))
       Spacer()

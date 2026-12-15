@@ -4,7 +4,7 @@ Use Apple Silicon, macOS 14 or later and a Swift 6 toolchain with the macOS SDK.
 
 ## 1 · Build the app
 
-From the repository root run `bash script/build_and_run.sh --build`. This compiles the release executable, copies the Python sources and icon into the bundle and signs locally with an ad hoc signature. Open `Build-0.9.3/VocalFoundry.app`. A separate Xcode project is included.
+From the repository root run `bash script/build_and_run.sh --build`. This compiles the release executable, copies the Python sources and icon into the bundle and signs locally with an ad hoc signature. Open `Build-0.9.4/VocalFoundry.app`. A separate Xcode project is included.
 
 ## 2 · Set up the analysis interpreter
 
@@ -12,8 +12,7 @@ Use a dedicated Python 3.10 environment. Run these commands from the repository 
 
 ```sh
 base="$HOME/Library/Application Support/VocalFoundry"
-python3.10 -m venv "$base/v"
-"$base/v/bin/python" -m pip install -r Engine/requirements.txt
+bash script/setup_audio.sh "$base/v"
 for test in Tests/*.py; do "$base/v/bin/python" -I "$test" || exit 1; done
 ```
 
@@ -56,3 +55,12 @@ Bar lines and snapping use the section start as their downbeat. Correct boundary
 4. Use **Listen dry** on both takes. Listen for changes of singer, muffled words, clipped consonants and missing breaths. Keep the same selection and choose **Comp range** on the candidate to apply it to a new take. Export a fresh mix after approval.
 
 The tone check compares frequency-band energy with the active take. A mismatch can indicate a change of voice, register or production. This measurement cannot verify a person's identity or detect all bad pronunciations.
+
+
+## Testing 0.9.4
+
+The setup script uses the active macOS SDK's C++ headers when compiling WORLD. It installs the analysis dependencies only. The Python test loop also runs a ten-minute synthetic stress test and needs space for temporary audio.
+
+Run `bash script/resilience.sh` for synthetic microphone-file validation, undo history, navigation and recovery. Run `bash script/navigation.sh` to briefly open a test window and click all five pages. The latter requires a graphical session.
+
+The separate acceptance harness is specific to the developer's 92 BPM, eight-section reference arrangement. It needs a compatible instrumental, configured runtimes and explicit permission for live inference. It sends a fictional writing brief and musical measurements to Codex, then runs local models. It is excluded from the automated test loop. Use an empty disposable destination. A replay of an already completed fixture can use `VF_REPLAY=YES` without model calls. No test recordings are included.
