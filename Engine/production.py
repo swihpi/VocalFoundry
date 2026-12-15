@@ -128,3 +128,53 @@ def preflight(r):
     report.append(f'{shutil.disk_usage(".").free/1e9:,.1f} GB free on project volume')
     report.append('Both weight hashes are checked at generation time.')
     return dict(answer='\n'.join(report))
+
+def section_evidence(onsets,chroma,fs,tempo,profiles,names):
+    """Conservative suggestions only. A repeated accent need not be a downbeat."""
+    out={}
+    if len(chroma)<fs*4 or not np.any(chroma):return out
+    mean=chroma.mean(axis=0)
+    if np.std(mean)>.001:
+        scores=np.array([np.corrcoef(p,mean)[0,1] for p in profiles])
+        key=int(scores.argmax())
+        if scores[key]>.52 and np.ptp(np.sort(scores)[-2:])>.04:
+            out['suggestedKey']=names[key%12]+(' minor' if key>=12 else ' major')
+    x=onsets-onsets.mean()
+    ac=signal.correlate(x,x,method='fft')[len(x)-1:]
+    if ac[0]<1e-8:return out
+    ac/=ac[0]
+    lags=np.arange(round(fs*60/185),min(len(ac)//3,round(fs*60/60)+1))
+    if not len(lags):return out
+    score=ac[lags]+.5*ac[2*lags]-.18*abs(np.log(60*fs/lags/tempo))
+    lag=int(lags[score.argmax()])
+    # Strong bar accents can make every second beat win. Check subdivision
+    # energy against the song pulse before accepting a half-time change.
+    half=round(lag/2)
+    if abs(60*fs/half-tempo)<tempo*.15 and ac[half]>.38*ac[lag]:
+        lag=half
+    if ac[lag]<.18:return out
+    out['suggestedTempo']=round(60*fs/lag,1)
+    if len(x)>=lag*9:
+        accents=[]
+        for m in (3,4):
+            k=m*lag;d=max(2,round(k*.02))
+            accents.append(ac[k-d:k+d+1].max())
+        if abs(accents[0]-accents[1])>.10 and max(accents)>.22:
+            out['suggestedMeter']=[3,4][int(np.argmax(accents))]
+    return out
+
+def tone_distance(a,b):
+    """Compare spectral envelopes as a review cue, never identify a person."""
+    def envelope(x):
+        if len(x)<S//2:return None
+        frames=np.lib.stride_tricks.sliding_window_view(x.mean(1),2048)[::1024]
+        frames=frames[::max(1,len(frames)//600)]
+        power=np.mean(frames**2,axis=1)
+        loud=frames[power>max(.00001,.08*np.max(power))]
+        if len(loud)<10:return None
+        power=np.abs(np.fft.rfft(loud*np.hanning(2048)))**2
+        bands=np.array([power[:,l:h].sum(1) for l,h in zip([4,12,24,48,96,192],[12,24,48,96,192,380])])
+        return np.sqrt(np.mean(bands/np.maximum(bands.sum(0),1e-12),axis=1))
+    x,y=envelope(a),envelope(b)
+    if x is None or y is None:return None
+    return float(np.clip(1-x@y,0,1))

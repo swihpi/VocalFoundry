@@ -83,6 +83,14 @@ struct Arrangement: View {
           }
         }
       }
+      DisclosureGroup("Section map · review tempo, key, meter and possible solos") {
+        ForEach(s.song.reading.sections.indices, id: \.self) { i in
+          SectionMapRow(part: $s.song.reading.sections[i])
+        }
+        Text(
+          "Changes affect grid snapping, melody and synthesis. Different vocal maps render separately. Existing audio stays in place."
+        ).font(.caption)
+      }
       ForEach(s.song.reading.sections.indices, id: \.self) { i in PartRow(i: i) }
       Next(text: "Approve arrangement  →  Lyrics")
     }
@@ -112,8 +120,10 @@ struct PartRow: View {
           p.protectedStructure || s.song.reading.sections[i - 1].protectedStructure)
       }
       TextField("Section", text: $s.song.reading.sections[i].name).disabled(p.locked)
-      Text("\((stop-p.start)*s.song.reading.bpm/60/Double(s.song.meter),specifier:"%.1f") bars")
-        .frame(width: 76)
+      Text(
+        "\((stop-p.start)*(p.tempo ?? s.song.reading.bpm)/60/Double(p.beats ?? s.song.meter),specifier:"%.1f") bars"
+      )
+      .frame(width: 76)
       Toggle("Instrumental", isOn: $s.song.reading.sections[i].instrumental).disabled(
         p.protectedStructure)
       Button("Split at cursor") {
@@ -260,7 +270,7 @@ struct Writing: View {
                 (i + 1 < s.song.reading.sections.count
                   ? s.song.reading.sections[i + 1].start : s.song.duration) - p.start
               Text(
-                "\(duration,specifier:"%.1f") s · \(duration*s.song.reading.bpm/60/Double(s.song.meter),specifier:"%.1f") bars · Singer \(p.singer) · ≈\(p.syllables) syllables · ≈\(Double(p.syllables)/3.2,specifier:"%.1f") s"
+                "\(duration,specifier:"%.1f") s · \(duration*(p.tempo ?? s.song.reading.bpm)/60/Double(p.beats ?? s.song.meter),specifier:"%.1f") bars · Singer \(p.singer) · ≈\(p.syllables) syllables · ≈\(Double(p.syllables)/3.2,specifier:"%.1f") s"
               )
               .help(
                 "Rough vowel-group count and a reference rate of 3.2 syllables per second. Most useful for English."
@@ -420,6 +430,25 @@ struct Generation: View {
         ).frame(width: 90)
         Button("New seed") { s.song.seed = Int.random(in: 1...9_999_999) }
       }
+      if s.scope == "Selection" {
+        DisclosureGroup("Repair a phrase using the current singer") {
+          Text(
+            "Place the cursor at the first consonant and set the duration above. The whole section supplies context. Only the selection is replaced in a new take. Enter the full section with optional phonetic spelling. Saved lyrics stay unchanged."
+          ).font(.caption)
+          TextField(
+            "Optional full section for this render", text: $s.pronunciation, axis: .vertical
+          ).lineLimit(2...6)
+          HStack {
+            Button("Load section words") {
+              s.pronunciation =
+                s.song.reading.sections.last(where: { $0.start <= s.cursor })?.lyrics ?? ""
+            }
+            Button("Render phrase") { s.process("generate", ["punch": true]) }.disabled(
+              s.busy || s.song.tracks[s.role == "A" ? 1 : 3].file.isEmpty)
+          }
+        }.onChange(of: s.song.map(at: s.cursor).start) { _, _ in s.pronunciation = "" }
+          .onDisappear { s.pronunciation = "" }
+      }
       if !s.song.guide.isEmpty {
         Toggle(
           "Guide already contains the instrumental",
@@ -534,6 +563,9 @@ struct Takes: View {
               take.detail + " · " + stamp(take.rangeStart ?? 0) + " – " + stamp(take.rangeEnd ?? 0))
           }
           if let db = s.matched[take.id] { Text("\(db,specifier:"%.1f") dB") }
+          Button("Listen dry") { s.previewDry(take) }.help(
+            "Hear the selected interval with a short lead-in and tail. The active take stays unchanged."
+          )
           Button("Comp range") {
             s.channel = c
             s.process("comp", ["take": take.file])
@@ -585,7 +617,7 @@ struct PitchPanel: View {
       }
       GeometryReader { g in
         Canvas { ctx, size in
-          let spacing = size.width * 60 / s.song.reading.bpm / max(0.1, s.end - s.start)
+          let spacing = size.width * 60 / s.song.map(at: s.start).bpm / max(0.1, s.end - s.start)
           var grid = Path()
           for x in stride(from: 0.0, to: Double(size.width), by: max(4, spacing)) {
             grid.move(to: CGPoint(x: x, y: 0))
@@ -689,3 +721,44 @@ private let directionChoices: [(String, [String])] = [
   ("Storytelling", ["Linear", "Reflective", "Abstract", "Dialogue"]),
   ("Creative freedom", ["Faithful", "Balanced", "Interpretive"]),
 ]
+
+struct SectionMapRow: View {
+  @EnvironmentObject var s: Studio
+  @Binding var part: Part
+  var body: some View {
+    HStack {
+      Button(stamp(part.start) + " " + part.name) { s.seek(part.start) }.frame(width: 125)
+      TextField(
+        "Tempo",
+        value: Binding(
+          get: { part.tempo ?? s.song.reading.bpm }, set: { part.tempo = min(300, max(20, $0)) }),
+        format: .number
+      ).frame(width: 65)
+      Options(
+        "Key", Binding(get: { part.tonality ?? s.song.reading.key }, set: { part.tonality = $0 }),
+        Song.keyNames
+      ).frame(width: 142)
+      Picker(
+        "Beats", selection: Binding(get: { part.beats ?? s.song.meter }, set: { part.beats = $0 })
+      ) {
+        ForEach([2, 3, 4, 6], id: \.self) { Text(String($0)) }
+      }.frame(width: 100)
+      Button("Reset") {
+        part.tempo = nil
+        part.beats = nil
+        part.tonality = nil
+      }
+      if let bpm = part.suggestedTempo {
+        Button("\(bpm,specifier:"%.1f") BPM") { part.tempo = bpm }
+      }
+      if let key = part.suggestedKey { Button(key) { part.tonality = key } }
+      if let beats = part.suggestedMeter { Button("\(beats)/4") { part.beats = beats } }
+      if part.suggestedSolo == true {
+        Button("Mark solo") {
+          part.name = "Solo"
+          part.instrumental = true
+        }
+      }
+    }.disabled(part.protectedStructure)
+  }
+}

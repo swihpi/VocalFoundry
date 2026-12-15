@@ -5,6 +5,8 @@ struct Part: Codable, Equatable {
   var start: Double
   var instrumental = false
   var lyrics = ""
+  var tempo: Double?, tonality: String?, beats: Int?
+  var suggestedTempo: Double?, suggestedKey: String?, suggestedMeter: Int?, suggestedSolo: Bool?
   var response: String?
   var variants: [String]?
   var melodyLocked: Bool?
@@ -168,7 +170,8 @@ extension Song {
     }
     return zip(reading.sections, old.reading.sections).contains { a, b in
       a.response != b.response || a.name != b.name || a.start != b.start || a.lyrics != b.lyrics
-        || a.singer != b.singer
+        || a.singer != b.singer || a.tempo != b.tempo || a.tonality != b.tonality
+        || a.beats != b.beats
         || a.harmony != b.harmony || a.instrumental != b.instrumental
     }
   }
@@ -181,5 +184,25 @@ extension Part {
       let groups = w.split(whereSeparator: { !vowels.contains($0) }).count
       return sum + max(1, groups - ((w.hasSuffix("e") && !w.hasSuffix("le")) ? 1 : 0))
     }
+  }
+}
+
+extension Song {
+  static let keyNames = ["major", "minor"].flatMap { mode in
+    "C C# D Eb E F F# G Ab A Bb B".split(separator: " ").map { String($0) + " " + mode }
+  }
+  func map(at time: Double) -> (start: Double, bpm: Double, key: String, beats: Int) {
+    let section = reading.sections.last(where: { $0.start <= time })
+    return (
+      section?.start ?? 0, section?.tempo ?? reading.bpm, section?.tonality ?? reading.key,
+      section?.beats ?? meter
+    )
+  }
+  func snapTime(_ time: Double, to grid: String) -> Double {
+    guard grid != "Free" else { return time }
+    let region = map(at: time)
+    let step = 60 / region.bpm * (grid == "Beat" ? 1 : Double(region.beats))
+    let next = reading.sections.first(where: { $0.start > time })?.start ?? duration
+    return min(next, region.start + ((time - region.start) / step).rounded() * step)
   }
 }

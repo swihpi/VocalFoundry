@@ -7,7 +7,7 @@ def phrases(part,start,stop,bpm):
     lines=[re.findall(r"[\w’']+",s) for s in part['lyrics'].splitlines() if s.strip() and not s.strip().startswith('[')]
     lines=[x for x in lines if x]
     if not lines:return
-    beat=60/bpm
+    beat=60/part.get('tempo',bpm)
     sizes=[sum(syllables(w) for w in line)+2 for line in lines]
     units=sum(sizes)
     cursor=start
@@ -46,24 +46,29 @@ def compose(r,scale,names):
     for i,z in enumerate(r['sections']):
         if z['instrumental'] or z['locked'] or z.get('melodyLocked'):continue
         end=r['sections'][i+1]['start'] if i+1<len(r['sections']) else r['duration']
+        local=scale
+        if z.get('tonality'):
+            rootName,quality=z['tonality'].split()
+            intervals=(0,2,4,5,7,9,11) if quality=='major' else (0,2,3,5,7,8,10)
+            local=[n for n in range(12,115) if (n-names.index(rootName))%12 in intervals]
         chorus='chorus' in z['name'].lower()
         last=center
         for word,t,h,line,j,total,count in phrases(z,z['start'],end,r['bpm']):
             for k in range(min(count,max(1,int((h-t)/.18)))):
                 num=min(count,max(1,int((h-t)/.18)))
                 at=t+k*(h-t)/num
-                chord=next((c['name'] for c in reversed(r['chords']) if c['time']<=at),r['key'].split()[0])
-                root=names.index(chord.rstrip('m')) if chord.rstrip('m') in names else names.index(r['key'].split()[0])
+                chord=next((c['name'] for c in reversed(r['chords']) if c['time']<=at),z.get('tonality',r['key']).split()[0])
+                root=names.index(chord.rstrip('m')) if chord.rstrip('m') in names else names.index(z.get('tonality',r['key']).split()[0])
                 triad=(0,3 if chord.endswith('m') else 4,7)
                 contour=(0,2,4,2,0,-1,2,0) if not chorus else (4,7,5,4,2,5,4,2)
                 aim=center+contour[(j+r['seed']%3+line%2)%8]
                 final=j==total-1 and k==num-1
                 def score(n):
                     rank=(n-root)%12
-                    stress=final or j==0 or abs(at*r['bpm']/60-round(at*r['bpm']/60))<.17
+                    stress=final or j==0 or abs((at-z['start'])*z.get('tempo',r['bpm'])/60-round((at-z['start'])*z.get('tempo',r['bpm'])/60))<.17
                     return (abs(n-aim)+.47*abs(n-last)+max(0,abs(n-last)-5)*2+
                             (0 if rank in triad else (8 if stress else 1.6))+
                             (1.4 if n==last and not final else 0)+(2 if final and rank!=0 else 0))
-                last=min([n for n in scale if center-7<=n<=center+9],key=score)
+                last=min([n for n in local if center-7<=n<=center+9],key=score)
                 notes.append(dict(start=at,end=at+.96*(h-t)/num,pitch=last))
     return preserve(r,notes)

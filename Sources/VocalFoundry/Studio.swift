@@ -53,6 +53,7 @@ import UniformTypeIdentifiers
   @Published var offset = 0.0
   @Published var tune = 0.6
   @Published var scope = "Full song"
+  @Published var pronunciation = ""
   @Published var preview = 20.0
   @Published var role = "A"
   @Published var format = "mp3"
@@ -146,7 +147,29 @@ import UniformTypeIdentifiers
     section = 0
     loadGraph()
   }
+  private var dryPlayer: AVAudioPlayer?
+  private var dryEnd = 0.0
+  func previewDry(_ take: Take) {
+    guard !recording, !busy else { return }
+    stop()
+    do {
+      let player = try AVAudioPlayer(contentsOf: dir.appendingPathComponent(take.file))
+      player.currentTime = max(0, limits.0 - 0.35)
+      dryEnd = min(player.duration, limits.1 + 0.35)
+      player.volume = Float(pow(10, min(0, matched[take.id] ?? 0) / 20))
+      guard dryEnd > player.currentTime, player.play() else {
+        throw problem("Choose a playable interval.")
+      }
+      dryPlayer = player
+      status = "Auditioning dry · " + take.name
+    } catch { self.error = error.localizedDescription }
+  }
   func stop() {
+    if let player = dryPlayer {
+      player.stop()
+      dryPlayer = nil
+      status = "Ready"
+    }
     playing = false
     graph?.stop()
   }
@@ -181,6 +204,7 @@ import UniformTypeIdentifiers
     }
   }
   func play() {
+    if dryPlayer != nil { stop() }
     if playing && recording {
       toggleRecording()
       return
@@ -204,6 +228,7 @@ import UniformTypeIdentifiers
     } catch { self.error = error.localizedDescription }
   }
   func tick() {
+    if let player = dryPlayer, !player.isPlaying || player.currentTime >= dryEnd { stop() }
     guard playing, let graph else { return }
     cursor = graph.time
     graph.modulate(song, cursor)
@@ -241,6 +266,7 @@ import UniformTypeIdentifiers
     reply = nil
     report = ""
     snapshots = []
+    pronunciation = ""
     status = "Ready"
   }
   func validate(_ s: Song, _ folder: URL, locate: Bool = false) throws {
@@ -249,6 +275,11 @@ import UniformTypeIdentifiers
         $0.count == 2 && $0[0] >= 0 && $0[1] > $0[0] && $0[1] <= s.duration
       }), s.tracks.count == 4, s.profiles.count == 2, s.duration > 0, s.duration < 86400,
       s.reading.sections.first?.start == 0, !s.reading.sections.isEmpty, s.reading.bpm >= 10,
+      [2, 3, 4, 6].contains(s.meter),
+      s.reading.sections.allSatisfy({ part in
+        (20...300).contains(part.tempo ?? 100) && [2, 3, 4, 6].contains(part.beats ?? 4)
+          && Song.keyNames.contains(part.tonality ?? "C major")
+      }),
       s.reading.bpm <= 300, (0..<Int.max - 3).contains(s.seed),
       s.profiles.allSatisfy({ p in
         [p.emotion, p.power, p.breath, p.vibrato, p.rasp].allSatisfy { (0...100).contains($0) }
@@ -398,14 +429,14 @@ import UniformTypeIdentifiers
       }
     }
   }
-  func take(_ i: Int, _ r: Proposal, _ name: String) {
+  func take(_ i: Int, _ r: Proposal, _ name: String, activate: Bool = true) {
     guard let f = r.file, let peaks = r.peaks else { return }
     if i > 0 { checkpoint() }
     let current = song.tracks[i].takes.count
     song.tracks[i].takes.append(
       Take(
         file: f, name: name, peaks: peaks, flags: r.warnings, seed: song.seed, detail: song.genre))
-    song.tracks[i].active = current
+    if activate { song.tracks[i].active = current }
     if let notes = r.notes, i == 1 && song.notes.isEmpty && (r.warnings ?? []).isEmpty {
       song.notes = notes.filter { !song.protected($0) }
     }
@@ -722,6 +753,15 @@ import UniformTypeIdentifiers
     r["protectedNotes"] = dict(song.notes)
     r["composeOnly"] = op == "melody"
     r.merge(extra) { _, v in v }
+    if extra["punch"] as? Bool == true {
+      guard let part = song.reading.sections.last(where: { $0.start <= limits.0 }),
+        part.lyricsLocked != true || pronunciation.isEmpty
+      else {
+        error = "Unlock the lyrics before changing pronunciation."
+        return
+      }
+      r["pronunciation"] = pronunciation
+    }
     let from = limits.0
     let to = limits.1
     let details =
@@ -732,7 +772,11 @@ import UniformTypeIdentifiers
       if res.file != nil {
         let previous = self.song.tracks[i].active
         let suspect = op == "generate" && !(res.warnings ?? []).isEmpty
-        self.take(i, res, "\(op) · \(self.song.tracks[i].takes.count+1)")
+        let repair = extra["punch"] as? Bool == true
+        let label = repair ? "Phrase candidate" : op
+        self.take(
+          i, res, "\(label) · \(self.song.tracks[i].takes.count+1)",
+          activate: self.song.tracks[i].takes.isEmpty || (!repair && !suspect))
         if op == "generate" {
           let index = self.song.tracks[i].takes.count - 1
           self.song.tracks[i].takes[index].detail = details
@@ -752,7 +796,11 @@ import UniformTypeIdentifiers
         self.cursor = from
         if op == "generate" {
           self.song.seed = (self.song.seed + 1) % 1_000_000_000
-          if remaining > 1 {
+          if repair {
+            self.save()
+            self.status =
+              "Original kept. Audition the candidate with Listen dry, then use Comp range to accept."
+          } else if remaining > 1 {
             var next = extra
             next["batchStart"] = batchStart
             self.process("generate", next, remaining: remaining - 1)
@@ -767,8 +815,8 @@ import UniformTypeIdentifiers
             self.status = "Review flagged take before export"
             self.error =
               self.song.tracks[i].takes.count > 1
-              ? "The new take has gaps. Your previous take remains active. Listen to the flagged take before using it. Preview MP3 was not updated."
-              : "This first take has gaps. Listen before exporting. No preview was rendered."
+              ? "The new take has review flags. Your previous take remains active. Listen to the flagged take before using it. Preview MP3 was not updated."
+              : "This first take has review flags. Listen before exporting. No preview was rendered."
           } else {
             self.render(self.dir.appendingPathComponent("Preview.mp3"))
           }

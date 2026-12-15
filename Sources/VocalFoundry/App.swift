@@ -316,8 +316,9 @@ struct Transport: View {
       Text(stamp(s.cursor) + "  /  " + stamp(s.song.duration)).font(
         .system(.body, design: .monospaced))
       Spacer()
+      let here = s.song.map(at: s.cursor)
       Text(
-        "\(s.song.reading.bpm,specifier:"%.1f") BPM    \(s.song.reading.key)    \(s.song.meter)/4"
+        "\(here.bpm,specifier:"%.1f") BPM    \(here.key)    \(here.beats)/4"
       ).foregroundStyle(.secondary)
       Options("Snap", $s.snap, ["Free", "Beat", "Bar"]).frame(width: 132)
       Slider(value: $s.zoom, in: 1...8).frame(width: 85).help("Timeline zoom")
@@ -367,10 +368,17 @@ struct Timeline: View {
               }
               ctx.stroke(bars, with: .color(colors[i]), lineWidth: 1.35)
               var grid = Path()
-              let bar = 60 * Double(s.song.meter) / s.song.reading.bpm * unit
-              for j in stride(from: 0.0, to: Double(size.width), by: max(2, bar)) {
-                grid.move(to: .init(x: j, y: 0))
-                grid.addLine(to: .init(x: j, y: size.height))
+              for (index, part) in s.song.reading.sections.enumerated() {
+                let next =
+                  index + 1 < s.song.reading.sections.count
+                  ? s.song.reading.sections[index + 1].start : s.song.duration
+                let bar =
+                  60 * Double(part.beats ?? s.song.meter) / (part.tempo ?? s.song.reading.bpm)
+                  * unit
+                for j in stride(from: part.start * unit, to: next * unit, by: max(2, bar)) {
+                  grid.move(to: .init(x: j, y: 0))
+                  grid.addLine(to: .init(x: j, y: size.height))
+                }
               }
               ctx.stroke(grid, with: .color(.secondary.opacity(0.3)), lineWidth: 0.6)
             }.frame(width: w, height: tracks == 1 ? 90 : 44).background(colors[i].opacity(0.08))
@@ -379,8 +387,8 @@ struct Timeline: View {
               }.contentShape(Rectangle()).gesture(
                 DragGesture(minimumDistance: 0).onEnded { v in
                   let time = v.location.x / unit
-                  let step = 60 / s.song.reading.bpm * (s.snap == "Beat" ? 1 : Double(s.song.meter))
-                  s.seek(s.snap == "Free" ? time : (time / step).rounded() * step)
+
+                  s.seek(s.song.snapTime(time, to: s.snap))
                   s.channel = i
                 })
           }
@@ -433,10 +441,10 @@ struct TimelineRuler: View {
               let upper = (i + 1 < parts.count ? parts[i + 1].start : s.song.duration) - 0.1
               guard upper > lower else { return }
               let time = parts[i].start + Double(v.translation.width) / scale
-              let step = 60 / s.song.reading.bpm * (s.snap == "Beat" ? 1 : Double(s.song.meter))
+
               s.checkpoint()
               s.song.reading.sections[i].start = min(
-                upper, max(lower, s.snap == "Free" ? time : (time / step).rounded() * step))
+                upper, max(lower, s.song.snapTime(time, to: s.snap)))
             }
           ).offset(x: scale * parts[i].start - 2.5).help("Drag section boundary")
         }

@@ -71,8 +71,12 @@ This is a **source-only** repository. Bring your own music, local runtimes and w
 git clone https://github.com/swihpi/VocalFoundry.git
 cd VocalFoundry
 bash script/build_and_run.sh --build
-open Build-0.9.2/VocalFoundry.app
+open Build-0.9.3/VocalFoundry.app
 ```
+
+## New in 0.9.3
+
+[Section maps and phrase repair](docs/Setup.md#editing-a-changing-arrangement-in-093) grew out of the problem with that opening line. A short repair uses the entire section for context and keeps the original active. Audition it dry before accepting it. In a local test, a 3.8-second repair preserved every sample outside the selection. It also blurred a few words that automatic checks missed. That listening test is why repairs require a decision from the musician.
 
 ## Where it still needs work
 

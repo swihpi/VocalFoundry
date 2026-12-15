@@ -101,7 +101,12 @@ def analyse(y):
         elif i==len(cuts)-1 and dur-t<.77*(cuts[1] if len(cuts)>1 else dur):label='Outro'
         elif len(cuts)>1 and np.linalg.norm(vectors[i]-vectors[loud])<.85:label='Chorus'
         elif i>2 and min(np.linalg.norm(vectors[i]-v) for v in vectors[1:i])>.8:label='Bridge'
-        sections.append(dict(name=label,start=round(t,3),instrumental=inst,lyrics='',locked=False,singer='A',harmony='Auto'))
+        end=cuts[i+1] if i+1<len(cuts) else dur
+        region=slice(round(t*fs),round(end*fs))
+        suggestions=production.section_evidence(onset[region],ch[region],fs,tempo,profiles,names)
+        if label=='Bridge' and i+1<len(cuts) and sections[-1]['name']=='Chorus' and np.linalg.norm(vectors[i+1]-vectors[loud])<.85:
+            suggestions['suggestedSolo']=True
+        sections.append(dict(**suggestions,name=label,start=round(t,3),instrumental=inst,lyrics='',locked=False,singer='A',harmony='Auto'))
     return dict(**production.evidence(y,dur,tempo),bpm=tempo,key=names[key%12]+(' minor' if key>=12 else ' major'),duration=dur,chords=chords,sections=sections,confidence=float(max(0,min(ac[round(60*fs/tempo)],1))),peak=float(abs(y).max()),rms=float(np.mean(y*y)**.5))
 def result(file,y,**kwargs):return dict(file=file,peaks=peaks(y),**kwargs)
 def entry(r):
@@ -126,24 +131,39 @@ def entry(r):
             return delivery.dry(r)
         import delivery
         return delivery.aaf(r) if op=='aaf' else delivery.encode(r)
-    if op=='generate' and r.get('bySection'):return render_sections(r)
+    if op=='generate':
+        if r.get('punch'):
+            if not any(a<=round(r['begin']*S)<round(r['end']*S)<=b for _,_,a,b in spans(r)):
+                raise ValueError('Keep the phrase inside one section.')
+            r=dict(r,sections=[dict(z) for z in r['sections']])
+        active=[z for _,z,a,b in spans(r) if a<round(r['end']*S) and b>round(r['begin']*S)
+                and not z['instrumental'] and not z['locked'] and not z.get('performanceLocked')
+                and z['singer'] in (r['role'],'Both') and z['lyrics'].strip()]
+        if not active:raise ValueError('Select editable lyrics for the chosen singer.')
+        maps={(z.get('tempo',r['bpm']),z.get('tonality',r['key']),z.get('beats',r.get('meter',4))) for z in active}
+        if r.get('bySection') or len(maps)>1:return render_sections(r)
+        bpm,key,meter=maps.pop()
+        r=dict(r,bpm=bpm,key=key,meter=meter)
     return produce(r)
 def render_sections(r):
-    selected=[(z,a,b) for _,z,a,b in spans(r) if not z['locked'] and not z.get('performanceLocked') and not z['instrumental']
+    selected=[(z,max(a,round(r['begin']*S)),min(b,round(r['end']*S))) for _,z,a,b in spans(r)
+              if b>round(r['begin']*S) and a<round(r['end']*S) and not z['locked'] and not z.get('performanceLocked') and not z['instrumental']
               and z['singer'] in (r['role'],'Both') and z['lyrics'].strip()]
     if not selected:raise ValueError('No unlocked sections with lyrics assigned to this singer.')
     if any(b-a<5*S for _,a,b in selected):raise ValueError('Section mode needs at least five seconds per vocal section. Merge short sections or use one performance.')
     files=list(r['files'])
     interim=None
-    warnings=[]
+    warnings=[];cost=0.
     try:
         for i,(z,a,b) in enumerate(selected):
             msg(f"Section {i+1}/{len(selected)} · {z['name']}")
-            result=produce(dict(r,files=files,begin=a/S,end=b/S,bySection=False))
+            result=produce(dict(r,files=files,begin=a/S,end=b/S,bySection=False,
+                                bpm=z.get('tempo',r['bpm']),meter=z.get('beats',r.get('meter',4)),key=z.get('tonality',r['key'])))
+            cost+=result.get('penalty',0.)
             warnings.extend(result.get('warnings',[]))
             if interim:Path(interim).unlink(missing_ok=True)
             interim=files[r['index']]=result['file']
-        result['warnings']=warnings
+        result['warnings']=warnings;result['penalty']=cost
         interim=None
         return result
     finally:
@@ -209,14 +229,31 @@ def transform(y,r,at,mode):
 def melody(r,y):
     import mido
     mid=mido.MidiFile();tr=mid.add_track('Lead')
-    tr.append(mido.MetaMessage('set_tempo',tempo=mido.bpm2tempo(r['bpm'])))
     notes=r.get('notes') or compose(r,scale(r['key']),names)
-    if r.get('composeOnly'):return dict(notes=notes)
-    if r.get('op')!='melody':return dict(notes=notes)
-    ticks=r['bpm']*8;last=0
+    if r.get('composeOnly') or r.get('op')!='melody':return dict(notes=notes)
+    # Integrate tempo changes in seconds so note boundaries survive a DAW round trip.
+    events=[]
+    for z in r['sections'] or [dict(start=0)]:
+        bpm=z.get('tempo',r['bpm'])
+        key=z.get('tonality',r['key']).replace(' major','').replace(' minor','m')
+        key={'G#':'Ab','D#':'Eb','Abm':'G#m','Dbm':'C#m'}.get(key,key)
+        at=z['start']
+        events.append((at,0,mido.MetaMessage('set_tempo',tempo=mido.bpm2tempo(bpm))))
+        events.append((at,0,mido.MetaMessage('time_signature',numerator=z.get('beats',r.get('meter',4)),denominator=4)))
+        events.append((at,0,mido.MetaMessage('key_signature',key=key)))
     for z in notes:
-        start=max(last,round(z['start']*ticks));end=max(start+1,round(z['end']*ticks));n=int(round(z['pitch']))
-        tr.append(mido.Message('note_on',note=n,velocity=91,time=start-last));tr.append(mido.Message('note_off',note=n,time=end-start));last=end
+        n=int(round(z['pitch']))
+        events.extend([(z['start'],2,mido.Message('note_on',note=n,velocity=91)),
+                       (z['end'],1,mido.Message('note_off',note=n))])
+    tick=last=elapsed=0
+    tempo=mido.bpm2tempo(r['bpm'])
+    for at,order,event in sorted(events,key=lambda e:e[:2]):
+        tick+=mido.second2tick(at-elapsed,mid.ticks_per_beat,tempo)
+        elapsed=at
+        event.time=round(tick)-last
+        last=round(tick)
+        tr.append(event)
+        if event.type=='set_tempo':tempo=event.tempo
     with tempfile.TemporaryDirectory(dir='.') as folder:
         out=Path(folder)/'Melody.mid'
         mid.save(str(out))
@@ -283,7 +320,8 @@ def produce(r):
             if len(z['lyrics'].split())>3.4*(b-a)/S:warnings.append(f"{a/S:.2f}s • dense lyric phrasing")
         for z in notes:
             if z['end']-z['start']<.3:continue
-            d=min(abs(n-z['pitch']) for n in sc)
+            part=next((p for p in reversed(r['sections']) if p['start']<=z['start']),{})
+            d=min(abs(n-z['pitch']) for n in scale(part.get('tonality',r['key'])))
             if d>.39:warnings.append("%.2fs • sustained pitch %.0f cents from scale, check by ear"%(z['start'],100*d))
         return dict(warnings=warnings,answer=f"Checked {len(notes)} note groups. Pronunciation requires listening.")
     lo=max(0,round(S*r['begin']));hi=min(n,round(S*r['end']))
@@ -298,6 +336,17 @@ def produce(r):
         if not np.any(stack):raise ValueError('Choose audible backing layers')
         source=stack/max(1,np.max(abs(stack))/.95)
     if op=='generate':
+        patch=(lo,hi)
+        if r.get('punch'):
+            region=next(((z,a,b) for _,z,a,b in parts if a<=lo<hi<=b),None)
+            if not region or not files[idx]:raise ValueError('Select a phrase inside one existing vocal section.')
+            z,a,b=region
+            if any(u*S<hi and v*S>lo for u,v in r.get('protectedRanges',[])):raise ValueError('Phrase overlaps a protected range.')
+            lo,hi=a,b
+            if r.get('pronunciation','').strip():
+                if z.get('lyricsLocked'):raise ValueError('Unlock lyrics to change pronunciation.')
+                z['lyrics']=r['pronunciation'].strip()
+            r=dict(r,guide=files[idx],mixedGuide=False,pickup=False)
         if not r.get('notes') and not r.get('guide'):r['notes']=melody(r,x)['notes']
         if hi-lo<5*S:raise ValueError('Select at least five seconds for ACE-Step')
         lines=[];cue=x[lo:hi]*.59
@@ -335,6 +384,9 @@ def produce(r):
             y,sr=sf.read(td/'isolated.wav',always_2d=True)
         y=y[leadin:]
         y=np.pad(y[:hi-lo],((0,max(0,hi-lo-len(y))),(0,0)))
+        if r.get('punch'):
+            y=y[patch[0]-lo:patch[1]-lo]
+            lo,hi=patch
         if np.max(abs(y))<.005:raise ValueError('No audible vocal. Try a guide or another seed.')
     elif op=='harmony':
         if not files[1]:raise ValueError('Load a lead vocal')
@@ -356,11 +408,12 @@ def produce(r):
             if mode=='Auto':mode=r['harmony'] if 'chorus' in z['name'].lower() else 'Off'
             if mode=='Off':target[l:h]=0;continue
             msg('Arranging '+z['name'])
-            frag=transform(source[l:h],r,l/S,mode)
+            local=dict(r,key=z.get('tonality',r['key']))
+            frag=transform(source[l:h],local,l/S,mode)
             if mode in ('Choir','Two parts'):
-                low=transform(source[l:h],r,l/S,'Lower third')
+                low=transform(source[l:h],local,l/S,'Lower third')
                 frag=frag*[.8,.24]+low*[.24,.8]
-                if mode=='Choir':frag+=transform(source[l:h],r,l/S,'Double')*.32
+                if mode=='Choir':frag+=transform(source[l:h],local,l/S,'Double')*.32
         elif op=='stack':
             if z['instrumental'] or z['harmony']=='Off':target[l:h]=0;continue
             frag=source[l:h]
@@ -393,7 +446,7 @@ def produce(r):
         elif op=='move':
             j=np.arange(l,h)-round(S*r['shift']/1000)
             frag=prev[j.clip(l,h-1)]*((j>=l)&(j<h))[:,None]
-        else:frag=transform(prev[l:h],r,l/S,op)
+        else:frag=transform(prev[l:h],dict(r,key=z.get('tonality',r['key'])),l/S,op)
         fade=np.clip(np.minimum(np.arange(h-l),np.arange(h-l)[::-1])/(S*max(.001,r.get('fade',.015))),0,1)[:,None]
         target[l:h]+=fade*(frag-target[l:h])
     for interval in r.get('protectedRanges',[]):
@@ -405,6 +458,11 @@ def produce(r):
     if op=='generate':
         flags,penalty=production.check(target,x,notes,r)
         warnings+=flags
+        if files[idx]:
+            distance=production.tone_distance(prev[lo:hi],target[lo:hi])
+            if distance is not None:
+                penalty+=distance*3
+                if distance>.26:warnings.append('Tone differs from the active take. Compare the singer and recording by ear.')
     return result(save(target),target,notes=notes,warnings=warnings,penalty=penalty+10*len(warnings))
 if __name__=='__main__':
     req=json.loads(Path(sys.argv[1]).read_text())
